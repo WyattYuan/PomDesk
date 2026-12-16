@@ -29,8 +29,8 @@
 param(
     [ValidateSet('legacy','auto','software','hardware')]
     [string[]]$Mode = @('legacy','auto','software','hardware'),
-    [ValidateNotNullOrEmpty()][string]$BinDir = 'release/v1.0.10',
-    [ValidateNotNullOrEmpty()][string]$OutputDir = 'evidence/v1.0.10/bench',
+    [ValidateNotNullOrEmpty()][string]$BinDir = 'release/v1.0.11',
+    [ValidateNotNullOrEmpty()][string]$OutputDir = 'evidence/v1.0.11/bench',
     [ValidateSet(100,200)][int]$Items = 200,
     [ValidateRange(0,100)][int]$ScrollSettleMs = ($Mode -contains 'legacy' ? 32 : 0),
     [ValidateRange(1,50)][int]$Runs = 5,

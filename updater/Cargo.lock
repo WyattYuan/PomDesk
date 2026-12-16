@@ -655,7 +655,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "pomdesk-updater"
-version = "1.0.10"
+version = "1.0.11"
 dependencies = [
  "anyhow",
  "embed-resource",

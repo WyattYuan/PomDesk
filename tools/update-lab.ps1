@@ -1,5 +1,5 @@
 #Requires -Version 7.3
-param([string]$Worker = "$PSScriptRoot\..\release\v1.0.10\pomdesk-updater.exe")
+param([string]$Worker = "$PSScriptRoot\..\release\v1.0.11\pomdesk-updater.exe")
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $repo = [IO.Path]::GetFullPath("$PSScriptRoot\..")

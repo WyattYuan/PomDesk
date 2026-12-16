@@ -1,8 +1,8 @@
 #Requires -Version 7.0
 [CmdletBinding()]
 param(
-    [string]$BinDir = 'release/v1.0.10',
-    [string]$OutDir = 'evidence/v1.0.10/tabs/after'
+    [string]$BinDir = 'release/v1.0.11',
+    [string]$OutDir = 'evidence/v1.0.11/tabs/after'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
