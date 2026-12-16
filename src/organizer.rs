@@ -444,7 +444,8 @@ mod tests {
 
     #[test]
     fn box_management_tracks_active_root_and_reconnection() {
-        let root = std::env::temp_dir().join(format!("PomDesk-management-{}", std::process::id()));
+        let sample = tempfile::tempdir().unwrap();
+        let root = sample.path().join("mapping");
         let mut group = Group {
             id: 1,
             rect: Placement {
@@ -495,6 +496,6 @@ mod tests {
         group.tabs[0].content = Content::Folder(root.with_extension("other"));
         assert!(mapping_index(&group, original).is_err());
         drop(catalog);
-        fs::remove_dir(root).unwrap();
+        sample.close().unwrap();
     }
 }

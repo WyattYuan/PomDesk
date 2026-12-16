@@ -1,9 +1,15 @@
-use serde::Deserialize;
+use crate::update_files::{assert_local_path, assert_updater, UPDATER};
+use crate::update_protocol::{PackageInfo, Release};
+use crate::version::newer;
+use anyhow::{bail, ensure, Context, Result};
+use serde::de::DeserializeOwned;
 use std::env;
+use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use tempfile::TempDir;
 use windows::core::HSTRING;
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Threading::{
@@ -11,142 +17,156 @@ use windows::Win32::System::Threading::{
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const MANIFEST: &str = "POMDESK_UPDATE_MANIFEST";
 const READY_EVENT: &str = "POMDESK_UPDATE_READY";
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Release {
-    version: String,
-    sha256: String,
-}
-
 pub struct Package {
-    zip: PathBuf,
-    pub version: String,
-    pub sha256: String,
+    path: PathBuf,
+    info: PackageInfo,
+    setup: bool,
+    // Keep signed downloads alive through user confirmation and staging.
+    download: Option<TempDir>,
 }
 
-fn worker(script: &str) -> Result<Command, String> {
-    let pwsh = PathBuf::from(env::var_os("ProgramFiles").ok_or("找不到 Program Files")?)
-        .join(r"PowerShell\7\pwsh.exe");
-    if !pwsh.is_file() {
-        return Err("更新需要 PowerShell 7。请安装到 Program Files 下的 PowerShell\\7。".into());
+fn worker(action: &str, backup: Option<&Path>) -> Result<Command> {
+    let exe = env::current_exe()?;
+    let app = exe.parent().context("找不到程序目录。")?;
+    let mut helper = app.join(UPDATER);
+    ensure!(
+        helper.is_file(),
+        "缺少 pomdesk-updater.exe，请解压同版本完整包。"
+    );
+    assert_local_path(&helper)?;
+    assert_updater(&helper, VERSION)?;
+    if let Some(dir) = backup {
+        // Windows locks the running image. Run the backup copy instead.
+        let copy = dir.join(UPDATER);
+        fs::copy(&helper, &copy)?;
+        helper = copy;
     }
-    let mut command = Command::new(pwsh);
-    command
-        .creation_flags(CREATE_NO_WINDOW.0)
+    let mut cmd = Command::new(helper);
+    cmd.creation_flags(CREATE_NO_WINDOW.0)
+        .current_dir(app)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            script,
-        ]);
-    Ok(command)
+        .arg(action)
+        .env("POMDESK_CURRENT", VERSION)
+        .env("POMDESK_APP", app);
+    for key in [
+        "POMDESK_ZIP",
+        "POMDESK_NEXT",
+        "POMDESK_CONFIG",
+        "POMDESK_INSTALL_PID",
+        "POMDESK_SETUP",
+        "POMDESK_PIN",
+        "POMDESK_RELEASE",
+        "POMDESK_DOWNLOAD",
+        READY_EVENT,
+    ] {
+        cmd.env_remove(key);
+    }
+    Ok(cmd)
 }
 
-fn read_release(data: &[u8]) -> Result<Release, String> {
-    let release: Release = serde_json::from_slice(data).map_err(|_| "更新清单格式错误")?;
-    version(&release.version)?;
-    if release.sha256.len() != 64 || !release.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("无效的 SHA-256 摘要".into());
+fn response<T: DeserializeOwned>(cmd: &mut Command) -> Result<T> {
+    let output = cmd.output().context("无法启动更新器。")?;
+    ensure!(output.status.success(), "{}", worker_error(&output.stdout));
+    serde_json::from_slice(&output.stdout).context("更新器返回了无效的响应。")
+}
+
+fn validate(version: &str, digest: &str) -> Result<()> {
+    ensure!(newer(version, VERSION)?, "需要更高版本的更新包。");
+    ensure!(
+        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
+        "无效的 SHA-256 摘要。"
+    );
+    Ok(())
+}
+
+pub fn check() -> Result<Option<Release>> {
+    let release: Option<Release> = response(&mut worker("check", None)?)?;
+    if let Some(r) = &release {
+        validate(&r.version, &r.sha256)?;
     }
     Ok(release)
 }
 
-pub(crate) fn version(s: &str) -> Result<[u16; 3], String> {
-    let mut parts = s.split('.');
-    let mut result = [0; 3];
-    for value in &mut result {
-        let part = parts.next().unwrap_or_default();
-        *value = part.parse().map_err(|_| "无效的版本号")?;
-        if part != value.to_string() {
-            return Err("无效的版本号".into());
-        }
-    }
-    if parts.next().is_some() {
-        return Err("无效的版本号".into());
-    }
-    Ok(result)
-}
-
-pub fn check() -> Result<String, String> {
-    if env::var_os(MANIFEST).is_none_or(|v| v.is_empty()) {
-        return Ok(format!(
-            "当前版本 {VERSION}。未配置更新源，可选择本地更新包。"
-        ));
-    }
-    let mut request = worker(include_str!("updates/check.ps1"))?;
-    // HttpClient gives these variables precedence over Windows proxy settings.
-    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"] {
-        request.env_remove(key);
-    }
-    let output = request.output().map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err("无法读取更新清单。请检查 HTTPS 地址、系统代理和网络连接。".into());
-    }
-    let release = read_release(&output.stdout)?;
-    if version(&release.version)? <= version(VERSION)? {
-        return Ok(format!("当前版本 {VERSION}。更新源没有更高版本。"));
-    }
-    Ok(format!(
-        "发现版本 {}，当前版本 {VERSION}。请从可信来源获取本地包并核对 SHA-256。\n{}",
-        release.version, release.sha256
-    ))
-}
-
-fn local_worker(zip: &Path) -> Result<Command, String> {
-    let mut command = worker(include_str!("updates/install.ps1"))?;
-    command
-        .env("POMDESK_ZIP", zip)
-        .env("POMDESK_CURRENT", VERSION)
-        .env_remove("POMDESK_INSTALL_PID");
-    Ok(command)
-}
-
-pub fn inspect(zip: &Path) -> Result<Package, String> {
-    let output = local_worker(zip)?.output().map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(worker_error(&output.stdout));
-    }
-    let release = read_release(&output.stdout)?;
+pub fn inspect(path: &Path) -> Result<Package> {
+    let info: PackageInfo = response(worker("inspect", None)?.env("POMDESK_ZIP", path))?;
+    validate(&info.version, &info.sha256)?;
     Ok(Package {
-        zip: zip.into(),
-        version: release.version,
-        sha256: release.sha256,
+        path: path.into(),
+        info,
+        setup: false,
+        download: None,
+    })
+}
+
+pub fn download(release: Release) -> Result<Package> {
+    let dir = tempfile::tempdir()?;
+    let info: PackageInfo = response(
+        worker("download", None)?
+            .env("POMDESK_DOWNLOAD", dir.path())
+            .env("POMDESK_RELEASE", serde_json::to_string(&release)?),
+    )?;
+    ensure!(
+        info.version == release.version && info.sha256.eq_ignore_ascii_case(&release.sha256),
+        "下载结果与发布信息不符。"
+    );
+    Ok(Package {
+        path: dir.path().join(release.filename()),
+        info,
+        setup: release.installed,
+        download: Some(dir),
     })
 }
 
 fn worker_error(data: &[u8]) -> String {
     let text = String::from_utf8_lossy(data);
-    let message = text.trim();
-    if message.is_empty() {
-        "更新准备失败，请检查 PowerShell 7 和目录权限。".into()
-    } else {
-        message.to_owned()
+    match text.trim() {
+        "" => "更新准备失败，请检查更新器和目录权限。".into(),
+        message => message.into(),
     }
 }
 
 impl Package {
-    /// Only call after confirmation and backup. On success the host must quit normally.
-    pub fn install(self, config_dir: &Path) -> Result<(), String> {
-        let mut child = local_worker(&self.zip)?
+    pub fn confirmation(&self) -> String {
+        let trust = if self.download.is_some() {
+            "已验证更新包的发布者签名。"
+        } else {
+            "请确认本地包来源可信。校验值仅验证文件完整性。"
+        };
+        format!(
+            "安装 PomDesk {} 并重新启动？\n{trust}\n\nSHA-256\n{}",
+            self.info.version, self.info.sha256
+        )
+    }
+
+    /// Only call after confirmation and checkpoint. READY transfers the
+    /// backup to the installer and commits the host to a normal exit.
+    pub fn install(self, config_dir: &Path) -> Result<()> {
+        assert_local_path(config_dir)?;
+        let updates = config_dir.join("updates");
+        fs::create_dir_all(&updates)?;
+        assert_local_path(&updates)?;
+        let backup = tempfile::tempdir_in(updates)?;
+        let mut child = worker("install", Some(backup.path()))?
+            .env("POMDESK_ZIP", &self.path)
+            .env("POMDESK_NEXT", &self.info.version)
+            .env("POMDESK_SETUP", if self.setup { "1" } else { "0" })
             .env("POMDESK_INSTALL_PID", std::process::id().to_string())
             .env("POMDESK_CONFIG", config_dir)
-            .env("POMDESK_PIN", self.sha256)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+            .env("POMDESK_PIN", &self.info.sha256)
+            .spawn()?;
         let mut first = String::new();
-        let mut pipe = BufReader::new(child.stdout.take().unwrap());
-        pipe.read_line(&mut first).map_err(|e| e.to_string())?;
+        let mut pipe = BufReader::new(child.stdout.take().context("无法读取更新器输出。")?);
+        pipe.read_line(&mut first)?;
         if first.trim_end() == "READY" {
+            let _ = backup.keep();
             return Ok(());
         }
-        Err(worker_error(first.as_bytes()))
+        child.wait()?;
+        bail!("{}", worker_error(first.as_bytes()))
     }
 }
 
@@ -171,20 +191,16 @@ pub fn acknowledge() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn manifest_contains_only_a_version_and_digest() {
-        let digest = "ad".repeat(32);
-        let metadata = format!(r#""version":"1.10.0","sha256":"{digest}""#);
-        let release = read_release(format!("{{{metadata}}}").as_bytes()).unwrap();
-        assert!(version(&release.version).unwrap() > version("1.9.0").unwrap());
-        for invalid in [
-            format!(r#"{{{metadata},"command":"run"}}"#),
-            format!(r#"{{{metadata},"version":"1.11.0"}}"#),
-            format!("{{{metadata}}}").replace(&digest, "123"),
-            format!("{{{metadata}}}").replace("1.10.0", "1.10.0-beta"),
-        ] {
-            assert!(read_release(invalid.as_bytes()).is_err());
-        }
+    fn reject_stale_or_corrupt_worker_response() {
+        let hash = "ad".repeat(32);
+        assert!(validate("99.0.0", &hash).is_ok());
+        assert!(validate(VERSION, &hash).is_err());
+        assert!(validate("99.0.0", "abc").is_err());
+        assert!(validate("99.0.0", &"gg".repeat(32)).is_err());
+        assert!(serde_json::from_str::<PackageInfo>(&format!(
+            r#"{{"version":"99.0.0","sha256":"{hash}","command":"run"}}"#
+        ))
+        .is_err());
     }
 }

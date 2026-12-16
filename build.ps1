@@ -103,6 +103,13 @@ try {
     $rustFlags += "--remap-path-prefix=$sysroot\lib\rustlib\src\rust=/rustc/$rustCommit"
     if ($env:CARGO_HOME) { $rustFlags += "--remap-path-prefix=$env:CARGO_HOME\registry=/cargo" }
     $env:CARGO_ENCODED_RUSTFLAGS = $rustFlags -join [char]31
+    $updaterManifest = 'updater/Cargo.toml'
+    if ($Check) {
+        Invoke-ProjectCargo fmt --manifest-path $updaterManifest '--' --check
+        Invoke-ProjectCargo test --manifest-path $updaterManifest --release @flags
+        Invoke-ProjectCargo clippy --manifest-path $updaterManifest --release --all-targets @flags '--' -D warnings
+    }
+    Invoke-ProjectCargo build --manifest-path $updaterManifest --release @flags
     $editorManifest = 'settings-app/Cargo.toml'
     if ($Check) {
         Invoke-ProjectCargo fmt --manifest-path $editorManifest '--' --check
@@ -118,9 +125,10 @@ try {
     $exe = Join-Path $output 'PomDesk.exe'
     $editor = Join-Path $output 'pomdesk-settings.exe'
     $cli = Join-Path $output 'pomdesk-cli.exe'
+    $updater = Join-Path $output 'pomdesk-updater.exe'
     # Never replace just the editor when the live desktop host is locked.
     # Identical executables may be verified and packaged in place.
-    $pending = foreach ($destination in $exe, $editor, $cli) {
+    $pending = foreach ($destination in $exe, $editor, $cli, $updater) {
         $binary = Join-Path $env:CARGO_TARGET_DIR ('release/' + [IO.Path]::GetFileName($destination))
         if (Test-Path -LiteralPath $destination) {
             if ((Get-FileHash -LiteralPath $binary).Hash -eq (Get-FileHash -LiteralPath $destination).Hash) { continue }
@@ -134,9 +142,11 @@ try {
     }
     $version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Unexpected executable version' }
-    $cliInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($cli)
-    if ($cliInfo.ProductName -cne 'PomDesk' -or $cliInfo.OriginalFilename -cne 'pomdesk-cli.exe' -or
-        $cliInfo.ProductVersion -cne $version) { throw 'Unexpected CLI identity or version' }
+    foreach ($helper in $editor, $cli, $updater) {
+        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($helper)
+        if ($info.ProductName -cne 'PomDesk' -or $info.OriginalFilename -cne [IO.Path]::GetFileName($helper) -or
+            $info.ProductVersion -cne $version) { throw "Unexpected helper identity or version for $helper" }
+    }
     $notice = Join-Path $output 'NOTICE.txt'
     $license = Join-Path $output 'LICENSE'
     $projectNotice = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'NOTICE'))
@@ -147,18 +157,18 @@ try {
     [IO.File]::WriteAllText($notice, $combined)
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination $license -Force
     if ($Package) {
-        New-PomDeskPackage $output $version @($exe, $editor, $cli, $notice, $license)
+        New-PomDeskPackage $output $version @($exe, $editor, $cli, $updater, $notice, $license)
         if ($LegacyBridge) {
             # Earlier updaters require this exact four-entry layout and ZIP name.
             $bridge = (New-Item -ItemType Directory -Force -Path (Join-Path $output 'legacy-bridge')).FullName
             $notes = Join-Path $bridge '试用说明.txt'
             $bridgeNotice = Join-Path $bridge 'NOTICE.txt'
-            [IO.File]::WriteAllText($notes, "PomDesk $version 旧版升级包。此包不含命令行工具，请从同版本完整版获取 pomdesk-cli.exe。许可和第三方声明见 NOTICE.txt。`r`n")
+            [IO.File]::WriteAllText($notes, "PomDesk $version 旧版升级包。此包不含命令行工具和更新器，请从同版本完整版获取 pomdesk-cli.exe 和 pomdesk-updater.exe。许可和第三方声明见 NOTICE.txt。`r`n")
             [IO.File]::WriteAllText($bridgeNotice, $combined.TrimEnd() + "`r`n`r`n" + [IO.File]::ReadAllText($license))
             New-PomDeskPackage $bridge $version @($exe, $editor, $notes, $bridgeNotice)
         }
     } else {
-        Get-FileHash -LiteralPath $exe, $editor, $cli
+        Get-FileHash -LiteralPath $exe, $editor, $cli, $updater
     }
 } finally {
     foreach ($key in $original.Keys) {

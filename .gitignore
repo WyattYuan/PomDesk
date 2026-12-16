@@ -33,6 +33,7 @@ Desktop.ini
 
 # Local build outputs, runtime state and machine-specific files
 /settings-app/target/
+/updater/target/
 *.etl
 *.trace
 *.user

@@ -4,11 +4,11 @@ use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 enum Reply {
-    Check(String),
+    Check(Option<crate::update_protocol::Release>),
     Install(updates::Package),
 }
 #[derive(Default)]
-pub(super) struct Updates(Option<Receiver<std::result::Result<Reply, String>>>);
+pub(super) struct Updates(Option<Receiver<anyhow::Result<Reply>>>);
 
 impl Desk {
     pub(super) unsafe fn report(&self, text: &str) {
@@ -284,15 +284,21 @@ impl Desk {
             self.report("正在检查更新。");
             return;
         }
+        self.update_task(move || match path {
+            Some(path) => updates::inspect(&path).map(Reply::Install),
+            None => updates::check().map(Reply::Check),
+        });
+    }
+
+    unsafe fn update_task(
+        &mut self,
+        task: impl FnOnce() -> anyhow::Result<Reply> + Send + 'static,
+    ) {
         let (tx, rx) = mpsc::channel();
         self.updates.0 = Some(rx);
         let hub = self.hub.0 as isize;
         std::thread::spawn(move || {
-            let reply = if let Some(path) = path {
-                updates::inspect(&path).map(Reply::Install)
-            } else {
-                updates::check().map(Reply::Check)
-            };
+            let reply = task();
             if tx.send(reply).is_ok() {
                 let _ = PostMessageW(Some(HWND(hub as _)), host::UPGRADE, WPARAM(0), LPARAM(0));
             }
@@ -307,15 +313,37 @@ impl Desk {
         };
         self.updates.0 = None;
         match result {
-            Ok(Reply::Check(text)) => self.report(&text),
-            Err(e) => self.report(&e),
+            Ok(Reply::Check(None)) => self.report(concat!(
+                "当前版本 ",
+                env!("CARGO_PKG_VERSION"),
+                "。更新源没有更高版本。"
+            )),
+            Ok(Reply::Check(Some(release))) => {
+                if release.url.is_none() {
+                    self.report(&format!(
+                        "发现版本 {}。请从可信来源获取本地包并核对 SHA-256。\n{}",
+                        release.version, release.sha256
+                    ));
+                } else if ui::confirm(
+                    self.hub,
+                    &format!(
+                        "发现 PomDesk {}，从 GitHub 下载并验证签名？\n安装前会再次确认。",
+                        release.version
+                    ),
+                ) {
+                    self.report("正在下载并验证更新包。");
+                    self.update_task(move || updates::download(release).map(Reply::Install));
+                } else {
+                    self.report("已取消下载。");
+                }
+            }
+            Err(e) => self.report(&format!("{e:#}")),
             Ok(Reply::Install(package)) => {
                 if self.files.busy() {
                     self.report("有文件操作正在进行，请稍后更新。");
                     return Ok(());
                 }
-                let text=format!("安装 PomDesk {} 并重新启动？\n只使用来自可信来源的包。校验值仅验证文件完整性。\n\nSHA-256\n{}",package.version,package.sha256);
-                if ui::confirm(self.hub, &text) {
+                if ui::confirm(self.hub, &package.confirmation()) {
                     let prepared =
                         self.writer
                             .commit(&self.layout, &self.settings)
@@ -323,7 +351,7 @@ impl Desk {
                                 crate::history::checkpoint(&self.dir, &self.layout, &self.settings)
                             });
                     match prepared
-                        .map_err(|e| e.to_string())
+                        .map_err(anyhow::Error::from)
                         .and_then(|_| package.install(&self.dir))
                     {
                         Ok(()) => {

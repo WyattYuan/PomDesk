@@ -544,7 +544,7 @@ impl Editor {
             )
             .child(self.operation(
                 "检查更新",
-                "仅在手动检查时通过系统代理连接更新源。",
+                "手动检查 GitHub 更新，下载和安装前会征求确认。",
                 "检查更新",
                 Management::CheckUpdates,
                 cx,

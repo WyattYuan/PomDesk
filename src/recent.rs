@@ -215,12 +215,9 @@ mod tests {
     #[test]
     fn only_the_chosen_record_is_removed_and_its_target_survives() {
         let _com = Apartment::enter().unwrap();
-        let root = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join(format!("test-recent-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let sample = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
+        let root = sample.path();
         let recent = root.join("最近使用");
         fs::create_dir(&recent).unwrap();
         let source = root.join("原件.txt");
@@ -228,8 +225,8 @@ mod tests {
         let other = root.join("图像.png");
         fs::write(&other, b"picture").unwrap();
         let folder = recent.join("目录.lnk");
-        link(&root, &folder);
-        assert_eq!(resolve(&folder), Some(root.clone()));
+        link(root, &folder);
+        assert_eq!(resolve(&folder), Some(root.to_owned()));
         for (folder_shortcuts, expected) in [(false, "快捷方式"), (true, "目录")] {
             let rules = crate::preferences::Rules {
                 folder_shortcuts,
@@ -274,6 +271,6 @@ mod tests {
         assert!(duplicate.exists() && old.exists());
         assert_eq!(fs::read(source).unwrap(), b"unchanged");
         assert_eq!(fs::read(other).unwrap(), b"picture");
-        fs::remove_dir_all(root).unwrap();
+        sample.close().unwrap();
     }
 }

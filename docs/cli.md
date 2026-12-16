@@ -1,43 +1,48 @@
-# PomDesk CLI 设计草案
+# PomDesk CLI
 
-本文约定首版行为，示例命令尚未发布。文中用 `pomdesk` 表示命令入口。
+Run `pomdesk-cli.exe` beside the Windows desktop host. The client uses a local named pipe scoped to the current user and Windows session. It accepts no network connections. `schema`, `--help` and `--version` work offline. The [PomDesk Agent Skill](../skills/pomdesk/SKILL.md) is optional.
 
-## 谁决定执行
+## Examples
 
-用户和自己的 Agent 决定操作范围、是否需要询问以及何时执行。PomDesk 负责读取桌面状态、校验输入、执行操作和报告结果。无需内置模型、云端账户或模型密钥。
+Examples use PowerShell syntax. The CLI also accepts arguments directly from a process launcher.
 
-CLI 不弹确认框，不等待键盘输入，不要求额外传入 `--yes`。遇到权限不足、文件占用或目标失效，直接返回错误，不提权、不打开设置中心。用户从托盘或桌面右键发起收纳时，仍沿用图形界面的预览和确认。
-
-## 首版范围
-
-| 操作 | 约定 |
-| --- | --- |
-| `status`、`schema` | 返回版本、可用命令、参数、能力及输出格式。主程序未运行时仍可查询 CLI 自身能力。 |
-| `box list`、`file list`、`rule list`、`config get` | 读取当前状态。使用稳定 ID 区分同名盒子和页签。 |
-| `box create`、`box set`、`desktop arrange` | 直接执行，支持布局撤销。排列只调整盒子外的图标位置。 |
-| `config set`、`theme set`、`rule set` | 直接执行，保存更改前的设置或规则，返回可用于恢复的标识。 |
-| `backup create`、`backup list`、`backup restore` | 备份与恢复配置。配置备份不包含文件内容。 |
-| `collect preview`、`collect apply` | 批量移动先生成计划，再执行指定计划。首版不提供删除文件的命令。 |
-
-## 批量收纳
-
-```text
-pomdesk collect preview --json
-pomdesk collect apply --plan <plan_id> --json
+```powershell
+.\pomdesk-cli.exe --help
+.\pomdesk-cli.exe schema --json
+.\pomdesk-cli.exe status
+.\pomdesk-cli.exe box list
+.\pomdesk-cli.exe file list --id 1 --limit 50
+.\pomdesk-cli.exe box create --name Projects --path D:\Projects
+.\pomdesk-cli.exe box set --id 1 --patch '{"active":0,"rect":{"x":40,"y":60,"w":540}}'
+.\pomdesk-cli.exe theme set --id 1 --patch '{"icon_size":48}'
+.\pomdesk-cli.exe config set --patch '{"snap":true}'
+.\pomdesk-cli.exe rule list
+.\pomdesk-cli.exe backup create
+.\pomdesk-cli.exe collect preview
 ```
 
-1. 预演返回计划 ID、逐项来源、目标、命中规则、跳过理由和冲突。预演不移动文件。Agent 可在一次任务内连续调用两条命令。
-2. 主程序保存计划，限定在当前用户和会话内。执行时校验计划有效期、规则版本、源文件身份和目标位置。预检发现变化时返回 `plan_stale` 或 `conflict`，不开始移动，不擅自重新规划或覆盖。
-3. 执行中逐项复核。遇到错误或中断时停止启动后续移动，记录已完成、失败和未开始的项目。已完成的移动保留操作记录。重试同一计划只查询已有执行结果，避免重复移动。
-4. 主程序和 CLI 通过本机当前用户的命名管道通信，复用桌面程序的业务逻辑和操作记录。主程序不可用时返回 `host_unavailable`，不直接写配置文件或调用图形菜单。
+## Contract
 
-## 输出与验收
+Commands emit one UTF-8 JSON object by default. `--json` is explicit and optional. `--help` and `--version` print text. `schema_version` identifies the response format. Success includes `ok: true` and `data`. Failures include `ok: false` and `error.code`. Use the code for automation. Responses are limited to 4 MiB. The client waits up to 120 seconds including queue time.
 
-使用 `--json` 时，标准输出只有一个 UTF-8 JSON 对象，包含 `schema_version`、`ok`、`data`、`error`。诊断信息写入标准错误。Agent 按稳定错误码处理，不解析本地化文案。成功返回退出码 0，输入错误 2，计划失效或冲突 3，部分完成 4，其余失败 1。
+| Exit | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | Operation or connection failed |
+| 2 | Invalid input |
+| 3 | Busy, conflict or stale plan |
+| 4 | Batch stopped, inspect per-item results |
 
-用隔离配置和样例文件验证以下场景。
+Use the current box ID, even when two titles are identical. Tab indices start at zero and may change after reordering. Placement uses DIP relative to the work area of a display from `status`. `box undo` shares the desktop layout undo stack. It preserves managed folders and their files. `desktop arrange` only changes icon positions. `desktop undo` checks display topology and icon identity before restoring the last CLI arrangement.
 
-- 断开标准输入后，所有命令均在有限时间内返回，无弹窗、无焦点切换。
-- 对同名盒子按 ID 定位。修改外观后可恢复，排列桌面后文件路径保持不变。
-- 预演后替换源文件、改规则或创建同名目标，执行拒绝过期计划。执行中断后重试不重复移动。
-- 中文路径及含空格的文件名可通过 JSON 无损往返。失败和部分完成均有可解析的结果。
+`config set` accepts the preferences listed in `schema`. `theme set` accepts style keys from `config get` under `defaults`. With `--id`, setting an override to `null` restores inheritance. `rule set` accepts fields from `rule list`. An `entries` array replaces the entire ordered list. A successful change returns `backup_id`. `backup list` and `backup restore --id ID` operate on configuration snapshots. They cannot restore file contents.
+
+## Collection
+
+The user and their agent decide when to execute. CLI operations never wait for interactive confirmation. The tray and desktop menu keep their existing confirmation flow.
+
+`collect preview` scans desktop files against current rules without moving them. Inspect `items` and `skipped`. `collect apply --plan ID` executes all items in that plan. The latest pending plan expires after five minutes or a host restart. Conflicts or changes to source identity, layout or rules invalidate the plan. The worker stops at the first unsuccessful item. Already completed moves remain in place. The host caches the last eight completed results for retries with the same plan ID. A timeout does not imply cancellation.
+
+## Testing
+
+Run `python tools/check-cli.py release/v1.0.10` on Windows. It starts an offscreen `--lab` host and only moves generated files. Real Explorer icon placement is disabled in lab mode.

@@ -2,14 +2,15 @@ use crate::geometry::Screen;
 use std::collections::HashMap;
 use std::mem::{size_of, size_of_val};
 use windows::{
-    core::{w, PCWSTR},
+    core::PCWSTR,
     Win32::{
         Devices::{DeviceAndDriverInstallation::*, Properties::*},
         Graphics::Gdi::*,
-        System::Registry::*,
+        System::Registry::{HKEY, KEY_QUERY_VALUE},
         UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME,
     },
 };
+use winreg::{enums::REG_BINARY, RegKey};
 
 fn text(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..buf.iter().position(|&v| v == 0).unwrap_or(buf.len())])
@@ -113,20 +114,13 @@ fn read_identity(path: &str) -> Option<String> {
         {
             return None;
         }
-        let mut edid = [0u8; 4096];
-        let mut size = edid.len() as u32;
-        let result = RegGetValueW(
-            key,
-            PCWSTR::null(),
-            w!("EDID"),
-            RRF_RT_REG_BINARY,
-            None,
-            Some(edid.as_mut_ptr().cast()),
-            Some(&mut size),
-        );
-        let _ = RegCloseKey(key);
-        result.ok().ok()?;
-        serial(&edid[..size as usize])
+        // CM_Open_DevNode_Key transfers ownership. RegKey closes this handle on drop.
+        let key = RegKey::predef(key.0);
+        let edid = key.get_raw_value("EDID").ok()?;
+        if edid.vtype != REG_BINARY || edid.bytes.len() > 4096 {
+            return None;
+        }
+        serial(&edid.bytes)
     }
 }
 

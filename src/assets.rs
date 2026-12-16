@@ -426,8 +426,8 @@ mod tests {
 
     #[test]
     fn visible_folders_first_in_logical_order() -> io::Result<()> {
-        let root = std::env::temp_dir().join(format!("pomdesk-scan-{}", std::process::id()));
-        fs::create_dir(&root)?;
+        let sample = tempfile::tempdir()?;
+        let root = sample.path();
         for name in ["目录10", "目录2"] {
             fs::create_dir(root.join(name))?;
         }
@@ -443,8 +443,7 @@ mod tests {
                 .attributes(flags.0)
                 .open(root.join(name))?;
         }
-        let result = list(&root, false);
-        fs::remove_dir_all(&root)?;
+        let result = list(root, false);
         assert_eq!(
             result?
                 .into_iter()
@@ -491,12 +490,9 @@ mod tests {
                 UI::Shell::{IShellLinkW, ShellLink},
             },
         };
-        let root = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join(format!("badge-links-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let sample = tempfile::tempdir_in(exe.parent().unwrap()).unwrap();
+        let root = sample.path();
         let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
@@ -542,6 +538,6 @@ mod tests {
             let _ = DeleteDC(dc);
             CoUninitialize();
         }
-        fs::remove_dir_all(root).unwrap();
+        sample.close().unwrap();
     }
 }

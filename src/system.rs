@@ -8,24 +8,25 @@ use std::{
     path::Path,
 };
 use windows::{
-    core::{w, Error, BOOL, HSTRING, PCWSTR},
+    core::{Error, BOOL},
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        Storage::FileSystem::{
-            GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
-            FILE_ATTRIBUTE_REPARSE_POINT,
-        },
-        System::{Registry::*, Threading::GetCurrentProcessId},
+        Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
+        System::Threading::GetCurrentProcessId,
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
+};
+use winreg::{
+    enums::{KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ},
+    HKCU,
 };
 
 mod above;
 pub use above::{show, Above};
 
-const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const NAME: PCWSTR = w!("PomDesk");
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const NAME: &str = "PomDesk";
 pub const HOTKEY: usize = 0x5044;
 
 fn command(path: &Path) -> io::Result<Vec<u16>> {
@@ -50,29 +51,32 @@ fn occupied() -> io::Error {
 }
 
 fn run_value() -> io::Result<Option<Vec<u16>>> {
-    let mut data = [0u16; 261];
-    let mut size = size_of_val(&data) as u32;
-    let mut kind = REG_VALUE_TYPE::default();
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            RUN,
-            NAME,
-            RRF_RT_ANY | RRF_NOEXPAND,
-            Some(&mut kind),
-            Some(data.as_mut_ptr().cast()),
-            Some(&mut size),
-        )
+    // Typed string reads trim trailing NULs. Preserve the exact command for ownership checks.
+    let value = match HKCU
+        .open_subkey_with_flags(RUN, KEY_QUERY_VALUE)
+        .and_then(|key| key.get_raw_value(NAME))
+    {
+        Ok(value) => value,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
     };
-    match status {
-        ERROR_FILE_NOT_FOUND => return Ok(None),
-        ERROR_SUCCESS | ERROR_MORE_DATA => {}
-        err => return Err(io::Error::from_raw_os_error(err.0 as i32)),
-    }
-    if status != ERROR_SUCCESS || kind != REG_SZ || !size.is_multiple_of(2) {
+    let (words, rest) = value.bytes.as_chunks::<2>();
+    if value.vtype != REG_SZ || words.len() > 261 || !rest.is_empty() {
         return Err(occupied());
     }
-    Ok(Some(data[..size as usize / 2].to_vec()))
+    let mut line = words
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
+        .collect::<Vec<_>>();
+    // RegGetValueW supplied a terminator even for an unterminated REG_SZ.
+    if line.last() != Some(&0) {
+        line.push(0);
+    }
+    if line.len() > 261 {
+        return Err(occupied());
+    }
+    Ok(Some(line))
 }
 
 // Resource values shipped in the portable packages. These builds omitted
@@ -86,43 +90,14 @@ fn old_package(path: &Path, version: &str) -> bool {
             return false;
         }
     }
-    let path = HSTRING::from(path.as_os_str());
-    let size = unsafe { GetFileVersionInfoSizeW(&path, None) };
-    if size == 0 || size > 1024 * 1024 {
+    let Ok(info) = crate::update_files::Identity::read(path) else {
         return false;
-    }
-    let mut info = vec![0u32; (size as usize).div_ceil(4)];
-    if unsafe { GetFileVersionInfoW(&path, None, size, info.as_mut_ptr().cast()) }.is_err() {
-        return false;
-    }
-    let matches = |field: &str, expected: &str| {
-        let key = HSTRING::from(format!(r"\StringFileInfo\040904b0\{field}"));
-        let mut value = std::ptr::null_mut();
-        let mut length = 0;
-        if !unsafe { VerQueryValueW(info.as_ptr().cast(), &key, &mut value, &mut length) }.as_bool()
-        {
-            return expected.is_empty();
-        }
-        // VerQueryValueW returns a pointer into info and a UTF-16 character count.
-        let Some(start) = value.addr().checked_sub(info.as_ptr().addr()) else {
-            return false;
-        };
-        if !start.is_multiple_of(2)
-            || start > size as usize
-            || length as usize > (size as usize - start) / 2
-        {
-            return false;
-        }
-        let text = unsafe { std::slice::from_raw_parts(value.cast::<u16>(), length as usize) };
-        text.iter().copied().eq(expected.encode_utf16().chain([0]))
     };
-    matches("ProductName", "PomDesk")
-        && matches("FileDescription", "PomDesk Desktop Organizer")
-        && matches("CompanyName", "")
-        && matches("InternalName", "PomDesk")
-        && matches("OriginalFilename", "PomDesk.exe")
-        && matches("FileVersion", version)
-        && matches("ProductVersion", version)
+    info.matches("PomDesk.exe", version)
+        && info.field("FileDescription").as_deref() == Some("PomDesk Desktop Organizer")
+        && info.field("CompanyName").unwrap_or_default().is_empty()
+        && info.field("InternalName").as_deref() == Some("PomDesk")
+        && info.field("FileVersion").as_deref() == Some(version)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -204,24 +179,15 @@ fn replace_startup(expected: Option<&[u16]>, next: Option<&[u16]>) -> io::Result
     if run_value()?.as_deref() != expected {
         return Err(io::Error::other("登录启动项已被修改，请重新打开设置。"));
     }
-    let status = unsafe {
-        if let Some(line) = next {
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                RUN,
-                NAME,
-                REG_SZ.0,
-                Some(line.as_ptr().cast()),
-                size_of_val(line) as u32,
-            )
-        } else {
-            RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME)
-        }
-    };
-    if status != ERROR_SUCCESS {
-        return Err(io::Error::from_raw_os_error(status.0 as i32));
+    if let Some(line) = next {
+        let command = OsString::from_wide(line.strip_suffix(&[0]).ok_or_else(occupied)?);
+        HKCU.create_subkey_with_flags(RUN, KEY_SET_VALUE)?
+            .0
+            .set_value(NAME, &command)
+    } else {
+        HKCU.open_subkey_with_flags(RUN, KEY_SET_VALUE)?
+            .delete_value(NAME)
     }
-    Ok(())
 }
 
 pub struct StartupChange {
@@ -304,20 +270,12 @@ pub fn reduced_motion() -> bool {
 }
 
 pub fn dark() -> bool {
-    let mut light = 1u32;
-    let mut size = size_of_val(&light) as u32;
-    unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
-            w!("AppsUseLightTheme"),
-            RRF_RT_REG_DWORD,
-            None,
-            Some((&mut light as *mut u32).cast()),
-            Some(&mut size),
-        ) == ERROR_SUCCESS
-            && light == 0
-    }
+    HKCU.open_subkey_with_flags(
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        KEY_QUERY_VALUE,
+    )
+    .and_then(|key| key.get_value::<u32, _>("AppsUseLightTheme"))
+    .is_ok_and(|light| light == 0)
 }
 
 pub fn fullscreen() -> bool {

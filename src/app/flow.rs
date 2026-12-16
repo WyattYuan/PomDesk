@@ -1548,8 +1548,8 @@ mod tests {
     use super::*;
     #[test]
     fn conflicts_detected_across_tabs_before_the_first_move() {
-        let destination =
-            std::env::temp_dir().join(format!("uncreated-pomdesk-conflict-{}", std::process::id()));
+        let sample = tempfile::tempdir().unwrap();
+        let destination = sample.path().join("uncreated");
         let requests = [r"D:\first\Report.PDF", r"D:\second\report.pdf"].map(|s| Request {
             source: s.into(),
             destination: destination.clone(),

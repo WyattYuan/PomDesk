@@ -459,28 +459,21 @@ impl Scan {
 mod tests {
     use super::*;
     use crate::preferences::Rule;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::UNIX_EPOCH;
 
-    struct Sample(PathBuf);
+    struct Sample(tempfile::TempDir);
     impl Sample {
         fn new() -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let root = std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join(format!(
-                    "test-rules-{}-{}",
-                    std::process::id(),
-                    NEXT.fetch_add(1, Ordering::Relaxed)
-                ));
-            fs::create_dir(&root).unwrap();
-            Self(root)
+            let exe = std::env::current_exe().unwrap();
+            Self(tempfile::tempdir_in(exe.parent().unwrap()).unwrap())
+        }
+
+        fn path(&self) -> &Path {
+            self.0.path()
         }
 
         fn add(&self, name: &str) -> PathBuf {
-            let path = self.0.join(name);
+            let path = self.path().join(name);
             fs::write(&path, name.as_bytes()).unwrap();
             File::options()
                 .write(true)
@@ -489,12 +482,6 @@ mod tests {
                 .set_modified(UNIX_EPOCH)
                 .unwrap();
             path
-        }
-    }
-
-    impl Drop for Sample {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
         }
     }
 
@@ -524,10 +511,10 @@ mod tests {
     #[test]
     fn never_offer_partial_transfer_directories_and_delay_nested_downloads_and_writers() {
         let root = Sample::new();
-        let stage = root.0.join(".pomdesk-0001-0003.partial");
+        let stage = root.path().join(".pomdesk-0001-0003.partial");
         fs::create_dir(&stage).unwrap();
         settled(&stage);
-        let dir = root.0.join("project");
+        let dir = root.path().join("project");
         let nested = dir.join("data");
         fs::create_dir_all(&nested).unwrap();
         let partial = root.add("project/data/report.part");
@@ -535,20 +522,23 @@ mod tests {
         settled(&dir);
         let rules = automatic();
         let mut watch = Watch::default();
-        let first = watch.scan(&root.0, &rules, Mode::Startup).unwrap();
+        let first = watch.scan(root.path(), &rules, Mode::Startup).unwrap();
         assert!(first.matches.is_empty() && first.retry);
         assert_eq!(
-            watch.scan(&root.0, &rules, Mode::Manual).unwrap().matches,
+            watch
+                .scan(root.path(), &rules, Mode::Manual)
+                .unwrap()
+                .matches,
             [(dir.clone(), "目录".into())]
         );
         let completed = nested.join("report.pdf");
         fs::rename(partial, &completed).unwrap();
         settled(&nested);
         let writer = File::options().append(true).open(&completed).unwrap();
-        let second = watch.scan(&root.0, &rules, Mode::Changes).unwrap();
+        let second = watch.scan(root.path(), &rules, Mode::Changes).unwrap();
         assert!(second.matches.is_empty() && second.retry);
         drop(writer);
-        let scan = watch.scan(&root.0, &rules, Mode::Changes).unwrap();
+        let scan = watch.scan(root.path(), &rules, Mode::Changes).unwrap();
         assert_eq!(scan.matches, [(dir, "目录".into())]);
         assert!(!scan.retry);
     }
@@ -557,14 +547,14 @@ mod tests {
     fn hidden_descendants_and_deep_trees_stay_manual() {
         use windows::{core::HSTRING, Win32::Storage::FileSystem::SetFileAttributesW};
         let root = Sample::new();
-        let project = root.0.join("project");
+        let project = root.path().join("project");
         fs::create_dir(&project).unwrap();
         let hidden = root.add("project/private.txt");
         unsafe {
             SetFileAttributesW(&HSTRING::from(hidden.as_path()), FILE_ATTRIBUTE_HIDDEN).unwrap();
         }
         settled(&project);
-        let mut deep = root.0.join("deep");
+        let mut deep = root.path().join("deep");
         for _ in 0..33 {
             deep.push("d");
         }
@@ -574,11 +564,11 @@ mod tests {
         }
         let mut watch = Watch::default();
         let rules = automatic();
-        let scan = watch.scan(&root.0, &rules, Mode::Startup).unwrap();
+        let scan = watch.scan(root.path(), &rules, Mode::Startup).unwrap();
         assert!(!scan.retry && scan.matches.is_empty());
         assert_eq!(
             watch
-                .scan(&root.0, &rules, Mode::Manual)
+                .scan(root.path(), &rules, Mode::Manual)
                 .unwrap()
                 .matches
                 .len(),
@@ -593,33 +583,36 @@ mod tests {
         let mut rules = automatic();
         let original = root.add("已存在.txt");
         assert!(watch
-            .scan(&root.0, &rules, Mode::Baseline)
+            .scan(root.path(), &rules, Mode::Baseline)
             .unwrap()
             .matches
             .is_empty());
-        let renamed = root.0.join("改名.jpg");
+        let renamed = root.path().join("改名.jpg");
         fs::rename(&original, &renamed).unwrap();
         assert!(watch
-            .scan(&root.0, &rules, Mode::Changes)
+            .scan(root.path(), &rules, Mode::Changes)
             .unwrap()
             .matches
             .is_empty());
         rules.rename = true;
         fs::rename(&renamed, &original).unwrap();
         assert_eq!(
-            watch.scan(&root.0, &rules, Mode::Changes).unwrap().matches,
+            watch
+                .scan(root.path(), &rules, Mode::Changes)
+                .unwrap()
+                .matches,
             [(original.clone(), "文档".into())]
         );
         let returned = root.add("移回.zip");
         watch.suppress_verified(&[(returned.clone(), attributes(&returned).unwrap().0)]);
         assert!(watch
-            .scan(&root.0, &rules, Mode::Changes)
+            .scan(root.path(), &rules, Mode::Changes)
             .unwrap()
             .matches
             .is_empty());
         assert_eq!(
             watch
-                .scan(&root.0, &rules, Mode::Manual)
+                .scan(root.path(), &rules, Mode::Manual)
                 .unwrap()
                 .matches
                 .len(),
@@ -628,7 +621,10 @@ mod tests {
         fs::rename(&returned, &renamed).unwrap();
         let replacement = root.add("移回.zip");
         assert_eq!(
-            watch.scan(&root.0, &rules, Mode::Changes).unwrap().matches,
+            watch
+                .scan(root.path(), &rules, Mode::Changes)
+                .unwrap()
+                .matches,
             [(replacement, "压缩".into())]
         );
         assert_eq!(fs::read(original).unwrap(), "已存在.txt".as_bytes());
@@ -654,29 +650,35 @@ mod tests {
         );
         let mut watch = Watch::default();
         assert!(watch
-            .scan(&root.0, &rules, Mode::Startup)
+            .scan(root.path(), &rules, Mode::Startup)
             .unwrap()
             .matches
             .is_empty());
-        let manual = watch.scan(&root.0, &rules, Mode::Manual).unwrap();
+        let manual = watch.scan(root.path(), &rules, Mode::Manual).unwrap();
         assert_eq!(manual.matches, [(report.clone(), "项目".into())]);
         assert_eq!(manual.unmatched, 1);
         rules.entries[0].enabled = false;
         assert_eq!(
-            watch.scan(&root.0, &rules, Mode::Startup).unwrap().matches,
+            watch
+                .scan(root.path(), &rules, Mode::Startup)
+                .unwrap()
+                .matches,
             [(report, "文档".into())]
         );
         let added = root.add("新增.JPG");
         assert_eq!(
             watch
-                .scan(&root.0, &rules, Mode::Manual)
+                .scan(root.path(), &rules, Mode::Manual)
                 .unwrap()
                 .matches
                 .len(),
             2
         );
         assert_eq!(
-            watch.scan(&root.0, &rules, Mode::Changes).unwrap().matches,
+            watch
+                .scan(root.path(), &rules, Mode::Changes)
+                .unwrap()
+                .matches,
             [(added, "图片".into())]
         );
     }
@@ -691,29 +693,29 @@ mod tests {
         let mut rules = automatic();
         rules.realtime = false;
         let mut watch = Watch::default();
-        let scan = watch.scan(&root.0, &rules, Mode::Startup).unwrap();
+        let scan = watch.scan(root.path(), &rules, Mode::Startup).unwrap();
         assert!(scan.retry && scan.matches.is_empty());
         assert!(watch
-            .scan(&root.0, &rules, Mode::Manual)
+            .scan(root.path(), &rules, Mode::Manual)
             .unwrap()
             .matches
             .is_empty());
-        let final_name = root.0.join("reading.pdf");
+        let final_name = root.path().join("reading.pdf");
         fs::rename(download, &final_name).unwrap();
         root.add("新增文件.txt");
-        let scan = watch.scan(&root.0, &rules, Mode::Changes).unwrap();
+        let scan = watch.scan(root.path(), &rules, Mode::Changes).unwrap();
         assert_eq!(scan.matches, [(final_name, "文档".into())]);
         assert!(scan.retry);
         writer.write_all(b"more").unwrap();
         drop(writer);
-        let scan = watch.scan(&root.0, &rules, Mode::Changes).unwrap();
+        let scan = watch.scan(root.path(), &rules, Mode::Changes).unwrap();
         assert!(scan.retry && scan.matches.is_empty());
         std::thread::sleep(Duration::from_millis(1050));
-        let scan = watch.scan(&root.0, &rules, Mode::Changes).unwrap();
+        let scan = watch.scan(root.path(), &rules, Mode::Changes).unwrap();
         assert_eq!(scan.matches, [(path, "文档".into())]);
         assert!(!scan.retry);
         assert!(watch
-            .scan(&root.0, &rules, Mode::Changes)
+            .scan(root.path(), &rules, Mode::Changes)
             .unwrap()
             .matches
             .is_empty());
@@ -737,8 +739,11 @@ mod tests {
         let links = vec![
             (source.clone(), "原分组".into()),
             (root.add("未完成.part"), "临时".into()),
-            (root.0.join("未找到"), "缺失".into()),
-            (root.0.parent().unwrap().join("外部.txt"), "其他".into()),
+            (root.path().join("未找到"), "缺失".into()),
+            (
+                root.path().parent().unwrap().join("外部.txt"),
+                "其他".into(),
+            ),
             (busy, "写入".into()),
             (system, "系统".into()),
             (hidden.clone(), "私有".into()),
@@ -748,7 +753,7 @@ mod tests {
             ..Default::default()
         };
         let watch = Watch::default();
-        let scan = watch.legacy(&root.0, &rules, &links).unwrap();
+        let scan = watch.legacy(root.path(), &rules, &links).unwrap();
         assert_eq!(scan.matches, [(source.clone(), "原分组".into())]);
         assert_eq!(scan.unmatched, 6);
         assert_eq!(scan.identities.len(), 1);
@@ -757,11 +762,11 @@ mod tests {
         origins.include_scanned(&source, scan.parent, id).unwrap();
         let capture = || Origins::capture(std::slice::from_ref(&source)).unwrap();
         assert_eq!(origins, capture());
-        fs::rename(&source, root.0.join("原件.txt")).unwrap();
+        fs::rename(&source, root.path().join("原件.txt")).unwrap();
         root.add("工作.txt");
         assert_ne!(origins, capture());
         rules.hidden = true;
-        let scan = watch.legacy(&root.0, &rules, &links).unwrap();
+        let scan = watch.legacy(root.path(), &rules, &links).unwrap();
         assert_ne!(scan.identities[&source].text(), id.text());
         assert!(scan.matches.contains(&(hidden, "私有".into())));
         assert_eq!(scan.unmatched, 5);
@@ -773,7 +778,7 @@ mod tests {
         let root = Sample::new();
         let hidden = root.add("隐藏.txt");
         let system = root.add("系统.txt");
-        let folder = root.0.join("目录");
+        let folder = root.path().join("目录");
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("子文件.txt"), b"nested").unwrap();
         unsafe {
@@ -783,11 +788,14 @@ mod tests {
         let mut rules = Rules::default();
         let mut watch = Watch::default();
         assert_eq!(
-            watch.scan(&root.0, &rules, Mode::Manual).unwrap().matches,
+            watch
+                .scan(root.path(), &rules, Mode::Manual)
+                .unwrap()
+                .matches,
             [(folder, "目录".into())]
         );
         rules.hidden = true;
-        let scan = watch.scan(&root.0, &rules, Mode::Manual).unwrap();
+        let scan = watch.scan(root.path(), &rules, Mode::Manual).unwrap();
         assert_eq!(scan.matches.len(), 2);
         assert!(scan.matches.contains(&(hidden, "文档".into())));
     }

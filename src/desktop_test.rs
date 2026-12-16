@@ -1,8 +1,5 @@
 use super::*;
-use std::{
-    env, fs,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{env, fs};
 use windows::Win32::{
     Graphics::Gdi::ClientToScreen,
     System::{Com::IDataObject, Ole::*, SystemServices::MODIFIERKEYS_FLAGS},
@@ -92,15 +89,8 @@ fn isolated_shell_transfers_reconnects_and_restores() {
     unsafe {
         OleInitialize(None).unwrap();
         let hub = host::create_hub(&HSTRING::from("PomDesk test")).unwrap();
-        let dir = env::temp_dir().join(format!(
-            "pomdesk-window-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&dir).unwrap();
+        let sample = tempfile::tempdir().unwrap();
+        let dir = sample.path().to_owned();
         let desktop = dir.join("desktop");
         let storage = dir.join("storage");
         let managed = storage.join("收藏");
@@ -509,8 +499,7 @@ fn isolated_shell_transfers_reconnects_and_restores() {
         DestroyWindow(root).unwrap();
         host::destroy_hub(hub);
         OleUninitialize();
-        assert_eq!(dir.parent(), Some(env::temp_dir().as_path()));
-        fs::remove_dir_all(&dir).unwrap();
+        sample.close().unwrap();
     }
 }
 
@@ -914,7 +903,7 @@ unsafe fn replay_after_interrupted_return(hub: HWND, dir: &Path, displays: &[Scr
             .write(true)
             .open(&path)
             .unwrap()
-            .set_modified(UNIX_EPOCH)
+            .set_modified(std::time::UNIX_EPOCH)
             .unwrap();
         path
     };

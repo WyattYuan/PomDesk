@@ -520,9 +520,9 @@ mod tests {
         } else {
             lab.join("target").join("transfer-lab")
         };
-        let folder = lab.join(format!("ole-{}", std::process::id()));
         fs::create_dir_all(&lab).unwrap();
-        fs::create_dir(&folder).unwrap();
+        let sample = tempfile::tempdir_in(&lab).unwrap();
+        let folder = sample.path();
         let path = folder.join("拖入.txt");
         fs::write(&path, "first").unwrap();
         unsafe {
@@ -629,7 +629,7 @@ mod tests {
             OleUninitialize();
         }
         assert_eq!(fs::read(&path).unwrap(), b"replacement");
-        fs::remove_dir_all(folder).unwrap();
+        sample.close().unwrap();
     }
 
     fn decode(list: &str) -> Option<Vec<PathBuf>> {

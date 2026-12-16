@@ -300,8 +300,8 @@ mod tests {
 
     #[test]
     fn retry_cut_ignores_delivered_names_and_rejects_a_replaced_remainder() {
-        let temp = std::env::temp_dir().join(format!("PomDesk-cut-{}", std::process::id()));
-        std::fs::create_dir(&temp).unwrap();
+        let sample = tempfile::tempdir().unwrap();
+        let temp = sample.path();
         let a = temp.join("first.txt");
         let b = temp.join("second.txt");
         let original = vec![a.clone(), b.clone()];
@@ -321,7 +321,7 @@ mod tests {
         std::fs::rename(&b, temp.join("other")).unwrap();
         std::fs::write(&b, b"v2").unwrap();
         assert!(cut.remaining(&mut original.clone()).is_err());
-        std::fs::remove_dir_all(&temp).unwrap();
+        sample.close().unwrap();
     }
 
     #[test]

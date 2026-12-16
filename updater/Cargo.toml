@@ -1,0 +1,31 @@
+[package]
+name = "pomdesk-updater"
+version = "1.0.10"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[[bin]]
+name = "pomdesk-updater"
+path = "../src/updater/main.rs"
+
+[dependencies]
+anyhow = "1"
+semver = "1"
+sha2 = "=0.11.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking","native-tls","system-proxy"] }
+tempfile = "3"
+zip = { version = "8", default-features = false, features = ["deflate"] }
+windows = { version = "=0.62.2", features = [
+ "Win32_UI_Shell","Win32_Foundation","Win32_Networking_WinHttp","Win32_Security","Win32_Security_Cryptography","Win32_Security_WinTrust","Win32_Security_Cryptography_Catalog","Win32_Security_Cryptography_Sip",
+ "Win32_Storage_FileSystem","Win32_System_Com","Win32_System_Memory","Win32_System_Threading","Win32_System_LibraryLoader",
+] }
+
+[build-dependencies]
+embed-resource = "=3.0.12"
+
+[profile.release]
+opt-level = 2
+strip = true

@@ -55,13 +55,8 @@ fn main() {
     menu_icons(&out);
     println!("cargo:rerun-if-changed=src/notes.rc");
     let mut rc = fs::read_to_string(root.join("resources.rc")).unwrap();
-    let cli = rc
-        .split_once("102 DIALOGEX")
-        .unwrap()
-        .0
-        .replace("PomDesk.exe", "pomdesk-cli.exe")
-        .replace("PomDesk Desktop Organizer", "PomDesk CLI");
-    win_resources::link("pomdesk-cli", "assets/pomdesk.ico", &cli);
+    win_resources::helper("pomdesk-cli", "PomDesk CLI", ".");
+    println!("cargo:rustc-link-arg-bin=pomdesk-cli=/MANIFEST:EMBED");
     rc.push('\n');
     rc.push_str(&fs::read_to_string(root.join("src/notes.rc")).unwrap());
     win_resources::link("PomDesk", "assets/pomdesk.ico", &rc);

@@ -1,8 +1,8 @@
 use super::*;
-use std::{fs, os::windows::fs::OpenOptionsExt, sync::atomic::AtomicUsize};
+use std::{fs, os::windows::fs::OpenOptionsExt};
 
 struct Fixture {
-    root: PathBuf,
+    root: tempfile::TempDir,
     from: PathBuf,
     to: PathBuf,
     log: PathBuf,
@@ -12,7 +12,6 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 impl Fixture {
     fn new() -> Self {
-        static ID: AtomicUsize = AtomicUsize::new(0);
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR"));
         let lab = if workspace.ends_with("transfer-lab") {
             workspace.to_owned()
@@ -20,15 +19,10 @@ impl Fixture {
             workspace.join("target/transfer-lab")
         };
         fs::create_dir_all(&lab).unwrap();
-        let root = lab.join(format!(
-            "case-{}-{}",
-            std::process::id(),
-            ID.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).unwrap();
-        let from = root.join("from");
-        let to = root.join("to");
-        let log = root.join("history");
+        let root = tempfile::tempdir_in(&lab).unwrap();
+        let from = root.path().join("from");
+        let to = root.path().join("to");
+        let log = root.path().join("history");
         fs::create_dir(&from).unwrap();
         fs::create_dir(&to).unwrap();
         Self {
@@ -59,12 +53,6 @@ impl Fixture {
 
     fn undo(&self) -> Outcome {
         undo_last(&self.log, Conflict::Skip, &ACTIVE).remove(0)
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.root).unwrap();
     }
 }
 
@@ -167,8 +155,8 @@ fn never_undo_an_identical_replacement_or_modified_content() {
         .iter()
         .all(|o| o.status == Status::Done));
     let path = f.to.join("replaced");
-    fs::rename(&path, f.root.join("original")).unwrap();
-    fs::copy(f.root.join("original"), &path).unwrap();
+    fs::rename(&path, f.root.path().join("original")).unwrap();
+    fs::copy(f.root.path().join("original"), &path).unwrap();
     let edited = f.to.join("edited");
     let mtime = edited.metadata().unwrap().modified().unwrap();
     fs::write(&edited, b"new").unwrap();
@@ -197,8 +185,8 @@ fn refuse_new_directory_children_and_identical_replaced_members() {
     assert_eq!(f.undo().status, Status::Failed);
     assert_eq!(fs::read(sub.join("added")).unwrap(), b"mine");
     fs::remove_file(sub.join("added")).unwrap();
-    fs::rename(sub.join("old"), f.root.join("original")).unwrap();
-    fs::copy(f.root.join("original"), sub.join("old")).unwrap();
+    fs::rename(sub.join("old"), f.root.path().join("original")).unwrap();
+    fs::copy(f.root.path().join("original"), sub.join("old")).unwrap();
     assert_eq!(f.undo().status, Status::Failed);
     assert!(sub.join("old").exists());
 }
@@ -239,7 +227,7 @@ fn parent_replacement_blocks_undo_even_when_the_file_is_unchanged() {
     let f = Fixture::new();
     fs::write(f.from.join("a"), b"original").unwrap();
     assert_eq!(f.run("a", Action::Move).status, Status::Done);
-    fs::rename(&f.from, f.root.join("old")).unwrap();
+    fs::rename(&f.from, f.root.path().join("old")).unwrap();
     fs::create_dir(&f.from).unwrap();
     assert_eq!(f.undo().status, Status::Failed);
     assert!(f.to.join("a").exists());
@@ -265,7 +253,7 @@ fn dispatch_checks_original_identity_for_every_selected_path() {
     fs::write(&paths[0], "old").unwrap();
     fs::write(&paths[1], "other").unwrap();
     let origins = Origins::capture(&paths).unwrap();
-    fs::rename(&paths[0], f.root.join("old")).unwrap();
+    fs::rename(&paths[0], f.root.path().join("old")).unwrap();
     fs::write(&paths[0], "replacement").unwrap();
     fs::write(f.from.join("third"), "unselected").unwrap();
     let batch = ["one", "two", "third"].map(|name| f.request(name, Action::Move));
@@ -285,7 +273,7 @@ fn checked_dispatch_rejects_an_existing_directory_replaced_after_preview() {
     fs::write(&request.source, "preserved").unwrap();
     let mut origins = Origins::capture(std::slice::from_ref(&request.source)).unwrap();
     origins.pin_directory(&f.to).unwrap();
-    let original = f.root.join("original");
+    let original = f.root.path().join("original");
     fs::rename(&f.to, &original).unwrap();
     fs::create_dir(&f.to).unwrap();
     assert!(origins.pin_directory(&f.to).is_err());
@@ -367,7 +355,7 @@ fn recovery_reconciles_publication_but_never_resumes_a_delete() {
         assert_eq!(fs::read(&source).unwrap(), b"unrelated");
         assert_eq!(fs::read(&target).unwrap(), b"hello");
     }
-    fs::rename(&source, f.root.join("unrelated")).unwrap();
+    fs::rename(&source, f.root.path().join("unrelated")).unwrap();
     assert!(recover(&f.log).is_empty());
     assert!(recover(&f.log).is_empty());
     assert_eq!(f.undo().status, Status::Done);

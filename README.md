@@ -33,7 +33,8 @@ Run `.\PomDesk.exe --register-desktop-menu` from the extracted folder to add a p
 ### Exit, upgrade or remove
 
 - **Exit** from the tray menu (退出) or run `.\PomDesk.exe --quit`.
-- **Upgrade** by exiting PomDesk, extracting the ZIP into a new folder and starting the new copy. Update the startup path and register the desktop menu again if enabled.
+- **Check for updates** in Settings → 关于 → 检查更新. PomDesk asks before downloading and installing. Online upgrades require signed builds. The bundled updater runs without PowerShell. For trusted local portable builds, select the ZIP in 从本地更新 with its generated `SHA256SUMS.txt` beside it.
+- **Upgrade manually** by exiting PomDesk, extracting the ZIP into a new folder and starting the new copy. Update the startup path and register the desktop menu again if enabled.
 - **Remove** by disabling login startup, unregistering the desktop menu if enabled, then exiting PomDesk and deleting only its program folder. Keep your storage folders.
 
 ## License

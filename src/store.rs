@@ -245,10 +245,7 @@ fn parse_layout(bytes: &[u8]) -> io::Result<Snapshot<Layout>> {
     }
     let header: Header = serde_json::from_slice(bytes)?;
     if header.version != VERSION
-        || (!header.app.is_empty()
-            && !crate::updates::version(&header.app).is_ok_and(|version| {
-                version <= crate::updates::version(APP).expect("package version")
-            }))
+        || (!header.app.is_empty() && !matches!(crate::version::newer(&header.app, APP), Ok(false)))
     {
         return Err(io::Error::new(ErrorKind::Unsupported, "不支持此布局版本。"));
     }
@@ -352,35 +349,21 @@ fn write_atomic(
 mod tests {
     use super::*;
     use crate::model::{Content, Placement, Tab};
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct Sandbox(PathBuf);
+    struct Sandbox(tempfile::TempDir);
 
     impl Sandbox {
         fn new() -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let root = std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .to_owned();
-            let dir = root.join(format!(
-                "test-layout-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&dir).unwrap();
-            Self(dir)
+            let exe = std::env::current_exe().unwrap();
+            Self(tempfile::tempdir_in(exe.parent().unwrap()).unwrap())
+        }
+
+        fn path(&self) -> &Path {
+            self.0.path()
         }
 
         fn open(&self) -> io::Result<(Store, Option<Layout>)> {
-            Store::open(self.0.clone())
-        }
-    }
-
-    impl Drop for Sandbox {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
+            Store::open(self.path().to_owned())
         }
     }
 
@@ -429,7 +412,7 @@ mod tests {
             Tab::new("待删除".into(), Content::Recent),
         );
         let settings = Settings {
-            storage_root: dir.0.join("本地").display().to_string(),
+            storage_root: dir.path().join("本地").display().to_string(),
             ..Default::default()
         };
         store.save_pair(&live, &settings).unwrap();
@@ -438,14 +421,14 @@ mod tests {
         target.groups[0].rect.x = 75;
         let mut screen = target.groups[0].rect.clone();
         screen.display = "iMac".into();
-        let other = dir.0.join("本地副本");
+        let other = dir.path().join("本地副本");
         target.add_group(
             screen,
             Tab::new("待新增".into(), Content::Managed(other.clone())),
         );
         target.groups[1].id = 3;
         let mut incoming = Settings {
-            backup_path: dir.0.join("外部位置").display().to_string(),
+            backup_path: dir.path().join("外部位置").display().to_string(),
             storage_root: other.display().to_string(),
             login_startup: true,
             hotkey: true,
@@ -456,16 +439,16 @@ mod tests {
         incoming.rules.realtime = true;
         incoming.rules.startup = true;
         incoming.rules.entries[0].automatic = true;
-        let json = dir.0.join("导出.json");
+        let json = dir.path().join("导出.json");
         history::export(&target, &incoming, &json).unwrap();
         assert_eq!(
             history::export(&live, &settings, &json).unwrap_err().kind(),
             ErrorKind::AlreadyExists
         );
-        history::import(&dir.0, &settings, &json, None).unwrap();
+        history::import(dir.path(), &settings, &json, None).unwrap();
         assert_eq!(dir.open().unwrap().1, Some(live.clone()));
-        assert!(!other.exists() && !dir.0.join("外部位置").exists());
-        let items = history::list(&dir.0, &live, &settings).unwrap();
+        assert!(!other.exists() && !dir.path().join("外部位置").exists());
+        let items = history::list(dir.path(), &live, &settings).unwrap();
         let info = items.iter().find(|entry| entry.manual).unwrap();
         assert_eq!(info.added, ["待新增"]);
         assert_eq!(info.removed, ["待删除"]);
@@ -474,7 +457,7 @@ mod tests {
         assert_eq!(info.boxes.len(), 2);
         assert_ne!(info.boxes[0][0], info.boxes[1][0]);
         let (layout, restored) =
-            history::restore(&dir.0, &live, &settings, &info.id, None).unwrap();
+            history::restore(dir.path(), &live, &settings, &info.id, None).unwrap();
         assert_eq!(layout.groups[1].current().content, Content::Folder(other));
         assert_eq!(restored.storage_root, settings.storage_root);
         assert_eq!(restored.backup_path, settings.backup_path);
@@ -486,17 +469,17 @@ mod tests {
         let (reopened, saved) = dir.open().unwrap();
         assert_eq!(saved, Some(layout.clone()));
         assert_eq!(reopened.settings(), &restored);
-        let items = history::list(&dir.0, &layout, &restored).unwrap();
+        let items = history::list(dir.path(), &layout, &restored).unwrap();
         let before = items
             .iter()
             .find(|entry| !entry.manual && entry.added == ["待删除"])
             .unwrap();
         assert_eq!(
-            history::restore(&dir.0, &layout, &restored, &before.id, None).unwrap(),
+            history::restore(dir.path(), &layout, &restored, &before.id, None).unwrap(),
             (live, settings)
         );
-        history::remove(&dir.0, &restored, &info.id).unwrap();
-        assert!(history::remove(&dir.0, &restored, "../导出.json").is_err());
+        history::remove(dir.path(), &restored, &info.id).unwrap();
+        assert!(history::remove(dir.path(), &restored, "../导出.json").is_err());
         assert!(json.is_file());
     }
 
@@ -504,11 +487,11 @@ mod tests {
     fn changing_backup_folders_leaves_a_reachable_pre_restore_snapshot() {
         let dir = Sandbox::new();
         let old = Settings {
-            backup_path: dir.0.join("以前的目录").display().to_string(),
+            backup_path: dir.path().join("以前的目录").display().to_string(),
             ..Default::default()
         };
         let current = Settings {
-            backup_path: dir.0.join("当前目录").display().to_string(),
+            backup_path: dir.path().join("当前目录").display().to_string(),
             ..Default::default()
         };
         let mut live = example();
@@ -517,9 +500,9 @@ mod tests {
         store.save_pair(&live, &current).unwrap();
         // A checkpoint made while the old destination was unavailable lives locally.
         fs::write(&old.backup_path, b"occupied").unwrap();
-        history::checkpoint(&dir.0, &other, &old).unwrap();
+        history::checkpoint(dir.path(), &other, &old).unwrap();
         fs::remove_file(&old.backup_path).unwrap();
-        let target = history::list(&dir.0, &live, &current)
+        let target = history::list(dir.path(), &live, &current)
             .unwrap()
             .into_iter()
             .find(|b| b.removed == ["只读"])
@@ -527,16 +510,16 @@ mod tests {
         live.groups[0].rect.x = 123;
         store.save_pair(&live, &current).unwrap();
         let (layout, settings) =
-            history::restore(&dir.0, &live, &current, &target.id, None).unwrap();
+            history::restore(dir.path(), &live, &current, &target.id, None).unwrap();
         assert_eq!(settings, old);
         store.save_pair(&layout, &settings).unwrap();
-        let rollback = history::list(&dir.0, &layout, &settings)
+        let rollback = history::list(dir.path(), &layout, &settings)
             .unwrap()
             .into_iter()
             .find(|b| b.added == ["只读"])
             .unwrap();
         assert_eq!(
-            history::restore(&dir.0, &layout, &settings, &rollback.id, None).unwrap(),
+            history::restore(dir.path(), &layout, &settings, &rollback.id, None).unwrap(),
             (live, current)
         );
     }
@@ -554,18 +537,18 @@ mod tests {
         let old = parse_layout(&bytes).unwrap();
         assert_ne!(old.app, APP);
         let layout = old.layout;
-        let original = dir.0.join("layout.json");
+        let original = dir.path().join("layout.json");
         fs::write(&original, bytes).unwrap();
         let (store, saved) = dir.open().unwrap();
         assert!(saved.as_ref() == Some(&layout));
         assert!(!store.settings().rules.startup && !store.settings().rules.realtime);
-        let history = history::list(&dir.0, &layout, store.settings()).unwrap();
+        let history = history::list(dir.path(), &layout, store.settings()).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(read_layout(&original).unwrap().app, APP);
         let (_, saved) = dir.open().unwrap();
         assert!(saved.as_ref() == Some(&layout));
         assert_eq!(
-            history::list(&dir.0, &layout, store.settings())
+            history::list(dir.path(), &layout, store.settings())
                 .unwrap()
                 .len(),
             1
@@ -597,11 +580,11 @@ mod tests {
             settings.rules.startup = true;
             let mut previous = serde_json::to_value(&settings).unwrap();
             previous["single_click"] = enabled.into();
-            let file = dir.0.join("settings.json");
+            let file = dir.path().join("settings.json");
             let raw = previous.to_string();
             fs::write(&file, &raw).unwrap();
             fs::write(
-                dir.0.join("layout.json"),
+                dir.path().join("layout.json"),
                 serde_json::json!({"version": 1, "app":"1.0.3", "settings_required":true, "layout":layout}).to_string(),
             ).unwrap();
             for _ in 0..2 {
@@ -630,14 +613,14 @@ mod tests {
                 {"enabled":true,"target":"项目","patterns":"*.rs"}
             ]}
         });
-        fs::write(dir.0.join("settings.json"), old.to_string()).unwrap();
+        fs::write(dir.path().join("settings.json"), old.to_string()).unwrap();
         fs::write(
-            dir.0.join("layout.json"),
+            dir.path().join("layout.json"),
             serde_json::json!({"version":1,"layout":layout}).to_string(),
         )
         .unwrap();
         fs::write(
-            dir.0.join("backup.json"),
+            dir.path().join("backup.json"),
             serde_json::json!({"version":1,"layout":layout,"settings":old}).to_string(),
         )
         .unwrap();
@@ -648,7 +631,7 @@ mod tests {
             assert!(!settings.rules.startup && !settings.rules.realtime);
             assert_eq!(settings.rules.entries[0].patterns, "*.rs");
             assert_eq!(settings.defaults.icon_size, 64);
-            let history = history::list(&dir.0, &layout, settings).unwrap();
+            let history = history::list(dir.path(), &layout, settings).unwrap();
             assert_eq!(history.len(), 2);
             assert_eq!(history.iter().filter(|e| e.manual).count(), 1);
         }
@@ -658,7 +641,7 @@ mod tests {
     fn automatic_retention_keeps_manual_foreign_and_damaged_files() {
         use std::time::{Duration, SystemTime};
         let dir = Sandbox::new();
-        let folder = dir.0.join("自选目录");
+        let folder = dir.path().join("自选目录");
         let mut settings = Settings {
             backup_path: folder.display().to_string(),
             ..Default::default()
@@ -666,9 +649,9 @@ mod tests {
         let layout = example();
         let (mut store, _) = dir.open().unwrap();
         store.save_pair(&layout, &settings).unwrap();
-        history::manual(&dir.0, &layout, &settings).unwrap();
-        history::manual(&dir.0, &layout, &settings).unwrap();
-        history::checkpoint(&dir.0, &layout, &settings).unwrap();
+        history::manual(dir.path(), &layout, &settings).unwrap();
+        history::manual(dir.path(), &layout, &settings).unwrap();
+        history::checkpoint(dir.path(), &layout, &settings).unwrap();
         let corrupt = folder.join("pomdesk-daily-00000000000000000012.json");
         fs::write(&corrupt, b"{").unwrap();
         let unrelated = folder.join("other.json");
@@ -687,7 +670,7 @@ mod tests {
         store.save_pair(&layout, &settings).unwrap();
         settings.animations = false;
         store.save_pair(&layout, &settings).unwrap();
-        let items = history::list(&dir.0, &layout, &settings).unwrap();
+        let items = history::list(dir.path(), &layout, &settings).unwrap();
         assert_eq!(items.iter().filter(|e| e.manual).count(), 2);
         assert_eq!(items.iter().filter(|e| !e.manual).count(), 1);
         assert_eq!(fs::read(unrelated).unwrap(), b"unrelated");
@@ -697,7 +680,7 @@ mod tests {
     #[test]
     fn blocked_backup_path_does_not_block_the_profile_or_a_recovery_point() {
         let dir = Sandbox::new();
-        let blocked = dir.0.join("occupied");
+        let blocked = dir.path().join("occupied");
         fs::write(&blocked, b"original").unwrap();
         let settings = Settings {
             backup_path: blocked.display().to_string(),
@@ -711,7 +694,7 @@ mod tests {
         assert_eq!(saved, Some(Layout::default()));
         assert_eq!(reopened.settings(), &settings);
         assert_eq!(
-            history::list(&dir.0, &Layout::default(), &settings).unwrap()[0].added,
+            history::list(dir.path(), &Layout::default(), &settings).unwrap()[0].added,
             ["只读"]
         );
         assert_eq!(fs::read(blocked).unwrap(), b"original");
@@ -729,15 +712,15 @@ mod tests {
         store
             .save_pair(&Layout::default(), &Settings::default())
             .unwrap();
-        fs::write(dir.0.join(PENDING), b"1").unwrap();
+        fs::write(dir.path().join(PENDING), b"1").unwrap();
         for _ in 0..2 {
             let (restored, layout) = dir.open().unwrap();
             assert_eq!(layout, Some(example()));
             assert_eq!(restored.settings(), &settings);
             assert!(restored.notice().is_some());
-            fs::write(dir.0.join("settings.json"), b"{").unwrap();
+            fs::write(dir.path().join("settings.json"), b"{").unwrap();
         }
-        assert!(fs::read_dir(&dir.0).unwrap().any(|entry| {
+        assert!(fs::read_dir(dir.path()).unwrap().any(|entry| {
             let path = entry.unwrap().path();
             path.file_name()
                 .unwrap()
@@ -759,14 +742,14 @@ mod tests {
         let mut bytes = vec![0x7a; MAX_BYTES + 137];
         bytes[MAX_BYTES..].fill(0xe1);
         for name in ["settings.json", "layout.json"] {
-            fs::write(dir.0.join(name), &bytes).unwrap();
+            fs::write(dir.path().join(name), &bytes).unwrap();
         }
         let (recovered, layout) = dir.open().unwrap();
         assert_eq!(layout, Some(example()));
         assert_eq!(recovered.settings(), &settings);
         assert!(recovered.notice().is_some());
         for name in ["settings.json", "layout.json"] {
-            assert!(fs::read_dir(&dir.0).unwrap().any(|file| {
+            assert!(fs::read_dir(dir.path()).unwrap().any(|file| {
                 let file = file.unwrap();
                 file.file_name()
                     .to_string_lossy()
@@ -782,8 +765,8 @@ mod tests {
         let dir = Sandbox::new();
         let (mut store, _) = dir.open().unwrap();
         store.save(&example()).unwrap();
-        let settings = dir.0.join("settings.json");
-        let primary = dir.0.join("layout.json");
+        let settings = dir.path().join("settings.json");
+        let primary = dir.path().join("layout.json");
         fs::write(&settings, b"broken").unwrap();
         fs::write(&primary, b"incomplete").unwrap();
         let writer = File::options().write(true).open(&settings).unwrap();
@@ -797,24 +780,24 @@ mod tests {
     #[test]
     fn hand_selected_recovery_rejects_broken_pairs_before_replacing_anything() {
         let dir = Sandbox::new();
-        let primary = dir.0.join("layout.json");
+        let primary = dir.path().join("layout.json");
         fs::write(&primary, b"damaged").unwrap();
-        let candidate = dir.0.join("恢复.json");
+        let candidate = dir.path().join("恢复.json");
         fs::write(
             &candidate,
             br#"{"version":1,"layout":{"groups":[]},"settings":{"backup_days":0}}"#,
         )
         .unwrap();
-        assert!(history::recover(&dir.0, &candidate).is_err());
+        assert!(history::recover(dir.path(), &candidate).is_err());
         assert_eq!(fs::read(&primary).unwrap(), b"damaged");
         fs::write(
             &candidate,
             br#"{"version":1,"layout":{"groups":[]},"settings":{"boxes":{"9":{"opacity":15}}}}"#,
         )
         .unwrap();
-        assert!(history::import(&dir.0, &Settings::default(), &candidate, None).is_err());
+        assert!(history::import(dir.path(), &Settings::default(), &candidate, None).is_err());
         assert_eq!(fs::read(&primary).unwrap(), b"damaged");
-        let settings = dir.0.join("settings.json");
+        let settings = dir.path().join("settings.json");
         File::create_new(&settings)
             .unwrap()
             .set_len(MAX_BYTES as u64 + 1)
@@ -822,8 +805,13 @@ mod tests {
         assert_eq!(dir.open().err().unwrap().kind(), ErrorKind::FileTooLarge);
         assert_eq!(fs::metadata(&settings).unwrap().len(), MAX_BYTES as u64 + 1);
         assert_eq!(fs::read(&primary).unwrap(), b"damaged");
-        history::export(&example(), &Settings::default(), &dir.0.join("valid.json")).unwrap();
-        history::recover(&dir.0, &dir.0.join("valid.json")).unwrap();
+        history::export(
+            &example(),
+            &Settings::default(),
+            &dir.path().join("valid.json"),
+        )
+        .unwrap();
+        history::recover(dir.path(), &dir.path().join("valid.json")).unwrap();
         assert_eq!(dir.open().unwrap().1, Some(example()));
     }
 
@@ -834,15 +822,15 @@ mod tests {
         store.save(&example()).unwrap();
         store.save(&Layout::default()).unwrap();
         store.save(&Layout::default()).unwrap();
-        let primary = dir.0.join("layout.json");
+        let primary = dir.path().join("layout.json");
         fs::write(&primary, b"{").unwrap();
         assert_eq!(dir.open().unwrap().1, Some(example()));
-        assert!(fs::read_dir(&dir.0)
+        assert!(fs::read_dir(dir.path())
             .unwrap()
             .any(|f| fs::read(f.unwrap().path()).is_ok_and(|data| data == b"{")));
         fs::remove_file(&primary).unwrap();
         assert_eq!(dir.open().unwrap().1, Some(example()));
-        fs::remove_file(dir.0.join("layout.bak")).unwrap();
+        fs::remove_file(dir.path().join("layout.bak")).unwrap();
         assert_eq!(dir.open().unwrap().1, Some(example()));
     }
 
@@ -851,14 +839,14 @@ mod tests {
         let dir = Sandbox::new();
         let (mut store, _) = dir.open().unwrap();
         store.save(&example()).unwrap();
-        let primary = dir.0.join("layout.json");
+        let primary = dir.path().join("layout.json");
         let future = br#"{"version":2,"other":true}"#;
         fs::write(&primary, future).unwrap();
         assert_eq!(dir.open().err().unwrap().kind(), ErrorKind::Unsupported);
         assert_eq!(fs::read(&primary).unwrap(), future);
         fs::write(&primary, b"broken").unwrap();
-        fs::write(dir.0.join("layout.bak"), b"damaged").unwrap();
-        for file in fs::read_dir(dir.0.join("history")).unwrap() {
+        fs::write(dir.path().join("layout.bak"), b"damaged").unwrap();
+        for file in fs::read_dir(dir.path().join("history")).unwrap() {
             fs::write(file.unwrap().path(), b"broken").unwrap();
         }
         assert_eq!(dir.open().err().unwrap().kind(), ErrorKind::InvalidData);
@@ -872,7 +860,7 @@ mod tests {
         let mut invalid = example();
         invalid.groups[0].active = 2;
         assert!(store.save(&invalid).is_err());
-        let primary = dir.0.join("layout.json");
+        let primary = dir.path().join("layout.json");
         assert!(!primary.exists());
         fs::write(
             &primary,
@@ -904,12 +892,12 @@ mod tests {
             ..Default::default()
         };
         store.save_pair(&example(), &original).unwrap();
-        let settings = dir.0.join("settings.json");
+        let settings = dir.path().join("settings.json");
         let bytes = fs::read(&settings).unwrap();
         let lock = File::options()
             .read(true)
             .share_mode(0)
-            .open(dir.0.join("layout.json"))
+            .open(dir.path().join("layout.json"))
             .unwrap();
         assert!(store
             .save_pair(&Layout::default(), &Settings::default())
@@ -940,7 +928,7 @@ mod tests {
         let _lock = File::options()
             .read(true)
             .share_mode(1)
-            .open(dir.0.join("settings.json"))
+            .open(dir.path().join("settings.json"))
             .unwrap();
         let mut writer = Writer::new(store, HWND::default());
         assert!(writer.commit(&layout, &Settings::default()).is_err());
@@ -956,7 +944,7 @@ mod tests {
             writer.finish().is_err(),
             "background failure must survive a rejected commit"
         );
-        assert!(!dir.0.join(PENDING).exists());
+        assert!(!dir.path().join(PENDING).exists());
     }
 
     #[test]
@@ -969,12 +957,12 @@ mod tests {
             let lock = File::options()
                 .read(true)
                 .share_mode(0)
-                .open(dir.0.join(name))
+                .open(dir.path().join(name))
                 .unwrap();
             assert!(store.save(&Layout::default()).is_err());
             drop(lock);
             assert_eq!(dir.open().unwrap().1, Some(example()));
-            assert!(fs::read_dir(&dir.0).unwrap().all(|entry| !entry
+            assert!(fs::read_dir(dir.path()).unwrap().all(|entry| !entry
                 .unwrap()
                 .file_name()
                 .to_string_lossy()
