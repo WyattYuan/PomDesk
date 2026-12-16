@@ -417,6 +417,14 @@ pub(super) fn open(
                 return;
             }
             editor.box_popup = None;
+            // Retire the modal backdrop's hit targets before the next input.
+            // Background desktops can throttle normal frame requests.
+            if native.is_some() {
+                win.defer(cx, |win, cx| {
+                    win.refresh();
+                    win.draw(cx).clear(cx);
+                });
+            }
             win.focus(&editor.focus, cx);
             cx.notify();
             if let Some(command) = command {

@@ -49,8 +49,20 @@ function Invoke-EditorTrial {
         if ($timeout -or $p.ExitCode -ne 0 -or $stderr.Result -match 'panicked at|SAVE_FAILED|本次布局保存失败') {
             throw "$Mode failed (timeout=$timeout, host exit=$($p.ExitCode)). See $Evidence"
         }
-        # An editor still running from this image prevents opening it for writing.
-        [IO.File]::Open("$Stage\pomdesk-settings.exe", 'Open', 'Write', 'None').Dispose()
+        # After process exit Windows can briefly keep an image mapped.
+        # Require exclusive access to both images before reusing the stage.
+        foreach ($image in 'pomdesk-settings.exe','PomDesk.exe') {
+            $wait = [Diagnostics.Stopwatch]::StartNew()
+            while ($true) {
+                try {
+                    [IO.File]::Open("$Stage\$image", 'Open', 'Write', 'None').Dispose()
+                    break
+                } catch [IO.IOException], [UnauthorizedAccessException] {
+                    if ($wait.ElapsedMilliseconds -ge 2000) { throw }
+                    Start-Sleep -Milliseconds 50
+                }
+            }
+        }
         return $stdout.Result
     } finally {
         $p.Dispose()
