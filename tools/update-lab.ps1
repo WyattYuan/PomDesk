@@ -333,7 +333,10 @@ foreach ($case in 'self-update','self-rollback','success','legacy','licensed','w
     }
     try {
         $action = if ($selfUpdate) { 'self-update' } else { 'install' }
-        & "$app\PomDesk.exe" $action "$source\$zipName"
+        $archive = if ($case -in 'self-update','self-rollback','success','crash','locked-updater') {
+            "$run\portable\PomDesk-Portable-x64.zip"
+        } else { "$source\$zipName" }
+        & "$app\PomDesk.exe" $action $archive
         $backup = (Get-ChildItem -LiteralPath "$config\updates" -Directory).FullName
         $timer = [Diagnostics.Stopwatch]::StartNew()
         do {

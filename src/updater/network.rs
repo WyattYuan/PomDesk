@@ -338,6 +338,10 @@ pub fn download(release: &Release, dest: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
+#[path = "release_test.rs"]
+mod release_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
