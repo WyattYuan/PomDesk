@@ -55,14 +55,22 @@ try {
             [IO.File]::WriteAllText((Join-Path $testDesktop $item),'sample')
         }
     }
-    if($Test -eq 'recover' -and $Offscreen) {
+    if($Test -in 'recover','performance' -and $Offscreen) {
         foreach ($child in '知识库','项目','学习','笔记','图片','资料','归档'){
             $null=[IO.Directory]::CreateDirectory("$profileDir/samples/Active/$child")
         }
         $null=[IO.Directory]::CreateDirectory("$profileDir/samples/Pictures")
     }
     Start-Trial
-    if($Test -eq 'organize'){. (Join-Path $PSScriptRoot 'organize-check.ps1')}
+    if ($Test -eq 'organize') {
+        $cli = Join-Path $BinDir 'pomdesk-cli.exe'
+        if (Test-Path -LiteralPath $cli -PathType Leaf) {
+            . (Join-Path $PSScriptRoot 'organize-cli-check.ps1')
+        } else {
+            # The 0.6 fixture expects automatic sorting into virtual references.
+            . (Join-Path $PSScriptRoot 'organize-check.ps1')
+        }
+    }
     if ($Test -eq 'recover') {
         $state=Read-Layout
         $p=$panels[2];$r=Get-FrameRect $p
