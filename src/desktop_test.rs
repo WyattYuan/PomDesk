@@ -90,7 +90,16 @@ fn isolated_shell_transfers_reconnects_and_restores() {
         OleInitialize(None).unwrap();
         let hub = host::create_hub(&HSTRING::from("PomDesk test")).unwrap();
         let sample = tempfile::tempdir().unwrap();
-        let dir = sample.path().to_owned();
+        // Windows Shell expands 8.3 aliases in dropped paths. Use the same
+        // long path for the lab root before validating drop containment.
+        use windows::Win32::Storage::FileSystem::GetLongPathNameW;
+        let root = HSTRING::from(sample.path().as_os_str());
+        let capacity = GetLongPathNameW(&root, None) as usize;
+        assert!(capacity > 0);
+        let mut buffer = vec![0; capacity];
+        let len = GetLongPathNameW(&root, Some(&mut buffer)) as usize;
+        assert!(len > 0 && len < capacity);
+        let dir = PathBuf::from(String::from_utf16(&buffer[..len]).unwrap());
         let desktop = dir.join("desktop");
         let storage = dir.join("storage");
         let managed = storage.join("收藏");
