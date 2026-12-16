@@ -4,6 +4,11 @@
 
 PomDesk 在 Windows 11 x64 桌面上用盒子整理文件。你可以把已有文件夹映射为盒子，在原位置浏览文件，也可以把文件移入普通盒子的独立收纳目录。
 
+<p align="center">
+  <img src="docs/screenshots/projects.png" width="65%" alt="带多个标签的设计项目文件盒子">
+  <img src="docs/screenshots/notes.png" width="33.88%" alt="带勾选项的本周计划">
+</p>
+
 ## 开始使用
 
 1. 到[官方发布页](https://github.com/WyattYuan/PomDesk/releases)选择安装版或完整便携版，按照[下载与校验说明](docs/downloads.md)核对文件。运行安装程序，或将完整便携包解压到新目录。
@@ -12,15 +17,20 @@ PomDesk 在 Windows 11 x64 桌面上用盒子整理文件。你可以把已有�
 
 ### 命令行
 
-完整版包含 [CLI](docs/cli.md)。启动 PomDesk 后，在程序目录打开终端，先用以下只读命令查看状态、盒子和收纳计划。
+安装版默认把程序目录加入当前用户的 PATH。便携版可在「设置中心 → 常规 → 系统」开启「将 pomdesk-cli 添加到 PATH」。更改后重启终端或 Agent。启动 PomDesk 后，可用这些只读 [CLI 命令](docs/cli.md) 查看状态和收纳计划。
 
 ```powershell
-.\pomdesk-cli.exe status
-.\pomdesk-cli.exe box list
-.\pomdesk-cli.exe collect preview
+pomdesk-cli status
+pomdesk-cli box list
+pomdesk-cli collect preview
 ```
 
 命令默认输出 JSON。执行收纳计划会直接移动文件，命令行不会再弹窗确认，请在执行前核对计划。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-dark.png">
+  <img src="docs/screenshots/settings-light.png" width="100%" alt="设置中心常规页中的 pomdesk-cli 用户 PATH 开关">
+</picture>
 
 ## 整理文件
 
@@ -48,7 +58,7 @@ PomDesk 在 Windows 11 x64 桌面上用盒子整理文件。你可以把已有�
 - **检查更新**可在「设置中心 → 关于」中操作。下载和安装前会分别确认。在线更新需要签名版本，内置更新器无需 PowerShell。使用可信的本地绿色版构建时，将 ZIP 与构建生成的 `SHA256SUMS.txt` 放在同一目录，在「从本地更新」选择 ZIP。
 - **手动升级**时先退出 PomDesk，将新版解压到新目录并启动。若已启用登录启动或桌面菜单，请更新启动路径或重新注册菜单。
 - **安装版**可运行新版安装程序升级，或在 Windows「设置 → 应用 → 安装的应用」中卸载。卸载后会保留配置和收纳文件。
-- **移除便携版**前关闭登录启动，移除已注册的桌面菜单。退出后只删除程序目录，保留收纳目录。
+- **移除便携版**前关闭已启用的 PATH 开关和登录启动，移除已注册的桌面菜单。退出后只删除程序目录，保留收纳目录。
 
 ## 许可
 

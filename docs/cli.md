@@ -1,10 +1,10 @@
 # PomDesk CLI
 
-Run `pomdesk-cli.exe` beside the Windows desktop host. The client uses a local named pipe scoped to the current user and Windows session. It accepts no network connections. `schema`, `--help` and `--version` work offline. The [PomDesk Agent Skill](../skills/pomdesk/SKILL.md) is optional.
+Setup adds the program folder to the current user’s PATH by default. Toggle it in Settings → General (常规) → System (系统), then restart your terminal or agent. The portable edition is opt-in. The examples below also work from the program directory without PATH changes. The client uses a local named pipe scoped to the current user and Windows session. It accepts no network connections. `schema`, `--help` and `--version` work offline. The [PomDesk Agent Skill](../skills/pomdesk/SKILL.md) is optional.
 
 ## 中文速查
 
-从安装目录或完整便携目录运行 `pomdesk-cli.exe`。先启动同一用户会话中的 PomDesk。离线可用 `--help`、`--version` 和 `schema --json`。
+安装版默认加入用户 PATH，便携版可在「设置中心 → 常规 → 系统」中开启。重启终端或 Agent 后可直接运行 `pomdesk-cli`。未启用时，在程序目录运行 `.\pomdesk-cli.exe`。先启动同一用户会话中的 PomDesk。离线可用 `--help`、`--version` 和 `schema --json`。
 
 | 目的 | 命令 |
 | --- | --- |
@@ -59,4 +59,4 @@ The user and their agent decide when to execute. CLI operations never wait for i
 
 ## Testing
 
-Run `python tools/check-cli.py release/v1.0.10` on Windows. It starts an offscreen `--lab` host and only moves generated files. Real Explorer icon placement is disabled in lab mode.
+Run `python tools/check-cli.py release/v1.0.11` on Windows. It starts an offscreen `--lab` host and only moves generated files. Real Explorer icon placement is disabled in lab mode.

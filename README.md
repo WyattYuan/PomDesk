@@ -4,6 +4,11 @@ English · [简体中文](README.zh-CN.md)
 
 PomDesk groups files into resizable, tabbed boxes on the Windows 11 x64 desktop. Pin an existing folder to browse it in place, or move files into a box with its own storage folder. Windows still handles selection and context menus outside the boxes.
 
+<p align="center">
+  <img src="docs/screenshots/projects.png" width="65%" alt="A project folder with three tabs">
+  <img src="docs/screenshots/notes.png" width="33.88%" alt="A weekly checklist in a second box">
+</p>
+
 ## Getting started
 
 1. Open [official releases](https://github.com/WyattYuan/PomDesk/releases) and choose an installer or portable build. Follow the [download and verification guide](docs/downloads.md). Run the installer for your account or extract the full portable ZIP to a new folder.
@@ -12,15 +17,20 @@ PomDesk groups files into resizable, tabbed boxes on the Windows 11 x64 desktop.
 
 ### Command line
 
-The full packages include the [CLI](docs/cli.md). With PomDesk running, open a terminal in the program folder and try these read-only commands.
+Setup adds the program folder to your user PATH by default. For portable builds, enable **将 pomdesk-cli 添加到 PATH** in Settings → General (常规) → System (系统). Restart your terminal or agent after a change. Start PomDesk and try these read-only [CLI commands](docs/cli.md).
 
 ```powershell
-.\pomdesk-cli.exe status
-.\pomdesk-cli.exe box list
-.\pomdesk-cli.exe collect preview
+pomdesk-cli status
+pomdesk-cli box list
+pomdesk-cli collect preview
 ```
 
 The CLI returns JSON. Applying a collection plan moves real files without a separate prompt. Review the plan before authorizing execution.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-dark.png">
+  <img src="docs/screenshots/settings-light.png" width="100%" alt="User PATH switch for pomdesk-cli in General settings">
+</picture>
 
 ## Organizing files
 
@@ -48,7 +58,7 @@ The installer registers the desktop submenu when available. For the portable bui
 - **Check for updates** in Settings → 关于 → 检查更新. PomDesk asks before downloading and installing. Online upgrades require signed builds. The bundled updater runs without PowerShell. For trusted local portable builds, select the ZIP in 从本地更新 with its generated `SHA256SUMS.txt` beside it.
 - **Upgrade manually** by exiting PomDesk, extracting the ZIP into a new folder and starting the new copy. Update the startup path and register the desktop menu again if enabled.
 - **Installed copy** — Run the new installer to upgrade or remove PomDesk from Windows Settings → Apps → Installed apps. Your settings and collected files remain on disk.
-- **Remove a portable copy** by disabling login startup, unregistering the desktop menu if enabled, then exiting PomDesk and deleting only its program folder. Keep your storage folders.
+- **Remove a portable copy** by turning off the PATH switch and login startup, unregistering the desktop menu if enabled, then exiting PomDesk and deleting only its program folder. Keep your storage folders.
 
 ## License
 
