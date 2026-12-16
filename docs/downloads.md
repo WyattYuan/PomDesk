@@ -1,0 +1,35 @@
+# 下载与校验 · Downloads
+
+[GitHub Releases](https://github.com/WyattYuan/PomDesk/releases) · Windows 11 x64 · [1.0.10 release notes](releases/v1.0.10.md)
+
+## 中文
+
+从同一条正式发布记录下载所选附件和 `SHA256SUMS.txt`。GitHub 自动生成的 Source code 压缩包仅含源码。1.0.10 文件未签名，Windows 可能提示发布者未知。只使用可信来源。校验值用于发现损坏，无法证明发布者身份。
+
+| 文件 | 用途 |
+| --- | --- |
+| `PomDesk-Setup-x64.exe` | 当前用户安装或覆盖升级。默认安装在 `%LOCALAPPDATA%\Programs\PomDesk`。创建开始菜单入口，桌面快捷方式可选。 |
+| `PomDesk-Portable-x64.zip` | 完整便携版，解压至空目录，保留全部六个文件。 |
+| `PomDesk-v1.0.10-win-x64.zip` | 仅供要求四文件格式的旧版更新器过渡。没有 CLI 和更新器。要获得完整功能，请改用上面两种包。 |
+
+退出旧版并备份 `%LOCALAPPDATA%\PomDesk\v0.2` 与重要文件后再升级。安装版用安装程序升级。便携版将新版解压到新目录，确认设置和收纳目录正常后再移除旧程序。切换目录后，检查登录启动与桌面菜单。不要删除映射文件夹或收纳目录。
+
+运行下面的 PowerShell 命令，按实际文件名修改第一行，核对输出与清单的同名记录。也可用其他 SHA-256 工具。运行 PomDesk 无需 PowerShell 7。带互联网来源标记的 ZIP 不能用作可信本地更新包，请保留系统安全标记。未签名版本请手动升级。
+
+## English
+
+Download one asset and `SHA256SUMS.txt` from the same official release. GitHub's automatic source archives contain source code. These Windows x64 files are unsigned. A matching digest detects corruption and cannot authenticate a publisher.
+
+- **Setup** installs for your account under `%LOCALAPPDATA%\Programs\PomDesk` with a Start menu entry and optional desktop shortcut. Use Setup again for an in-place upgrade.
+- **Portable** contains four programs, the license and notices. Extract all six files to a fresh folder.
+- **Versioned ZIP** is a four-file compatibility bridge for older local updaters only. It omits the CLI and updater. Choose the full portable build or Setup for normal use.
+
+Exit the old app and back up `%LOCALAPPDATA%\PomDesk\v0.2` and any important data first. After moving the portable build, check the login startup path and desktop menu. Keep mapped folders and collected files when removing program files. Use manual upgrades for unsigned builds. Keep Windows security markings intact. The local updater rejects Internet-marked archives.
+
+Compare the SHA-256 output with the entry for the exact filename. Substitute the selected asset's name in the first line. Any SHA-256 utility works. Running the app requires no PowerShell installation.
+
+```powershell
+$file = 'PomDesk-Portable-x64.zip'
+Get-FileHash -Algorithm SHA256 -LiteralPath $file
+Select-String -Path ./SHA256SUMS.txt -SimpleMatch "  $file"
+```

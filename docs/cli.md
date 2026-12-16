@@ -2,6 +2,20 @@
 
 Run `pomdesk-cli.exe` beside the Windows desktop host. The client uses a local named pipe scoped to the current user and Windows session. It accepts no network connections. `schema`, `--help` and `--version` work offline. The [PomDesk Agent Skill](../skills/pomdesk/SKILL.md) is optional.
 
+## 中文速查
+
+从安装目录或完整便携目录运行 `pomdesk-cli.exe`。先启动同一用户会话中的 PomDesk。离线可用 `--help`、`--version` 和 `schema --json`。过渡包不含 CLI。
+
+| 目的 | 命令 |
+| --- | --- |
+| 查看状态、盒子和文件 | `status`、`box list`、`file list --id 1 --limit 50` |
+| 读取配置与规则 | `config get`、`rule list` |
+| 创建或列出配置备份 | `backup create`、`backup list` |
+| 预演并按计划收纳 | `collect preview` 返回计划，确认目标后用 `collect apply --plan ID` 执行 |
+| 撤销布局操作 | `box undo` 用于盒子布局，`desktop undo` 用于命令行桌面排列 |
+
+把示例中的标识换成当前实例返回的值。收纳计划只保留最新一份，五分钟或重启后失效。命令行不会二次确认。收纳中途失败，已经移动的文件仍在目标位置。配置备份和布局撤销不能恢复文件内容。超时后先核对结果，避免重复移动。
+
 ## Examples
 
 Examples use PowerShell syntax. The CLI also accepts arguments directly from a process launcher.

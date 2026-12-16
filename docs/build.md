@@ -39,4 +39,32 @@ For Settings checks, build a separate snapshot-enabled editor in `release/qa-v1/
 
 The Settings check is manual. It reads the latest stable GitHub Release and selects `PomDesk-Portable-x64.zip` or `PomDesk-Setup-x64.exe`. Online packages require a release digest or `SHA256SUMS.txt`, plus a trusted Authenticode certificate matching the running host for each downloaded executable. Unsigned developer builds cannot complete this path. `POMDESK_UPDATE_MANIFEST` can point to a separate HTTPS endpoint returning only `version` and `sha256`. This override only reports version information.
 
-For a trusted local portable build, keep the versioned ZIP and its generated `SHA256SUMS.txt` together. The updater rejects Internet-marked files, mismatched checksums, unrelated helpers and downgrades. It rechecks the confirmed digest before signalling readiness. Program and configuration backups and `status.txt` remain in the profile's `updates` folder. The rollback tests cover the portable files and settings. Windows installer registration needs separate validation.
+For a trusted local portable build, keep the full ZIP and its generated `SHA256SUMS.txt` together. The updater rejects Internet-marked files, mismatched checksums, unrelated helpers and downgrades. It rechecks the confirmed digest before signalling readiness. Program and configuration backups and `status.txt` remain in the profile's `updates` folder. The rollback tests cover the portable files and settings. Windows installer registration needs separate validation.
+
+## Windows release candidate
+
+Use PowerShell 7.4+, Python 3.11+ and the tools above. The compiler helper downloads a pinned, signed Inno Setup 6.7.4 compiler in portable mode under `target/`. To reuse an existing compiler, pass its path instead. Start with a clean checkout. Run the package checks on a Windows desktop session with isolated data.
+
+```powershell
+./tools/get-inno.ps1
+./tools/build-release.ps1 -Compiler ./target/inno6/ISCC.exe -Tag v1.0.10
+./tools/draft-release.ps1
+```
+
+The release script checks the three Cargo versions and all four program resources, runs the locked checks, verifies the notices and writes three packages plus a shared checksum file to `dist/`. Use the [download guide](downloads.md) to select a package. The versioned ZIP under `dist/` is the legacy bridge. The same filename under `release/v1.0.10/` is a full development build. Never mix these directories or their manifests.
+
+The opt-in download test serves the actual files over loopback HTTP, checks SHA-256, rejects tampering and verifies rejection of unsigned payloads. It exercises neither a live GitHub asset redirect nor successful Authenticode validation. For a signed build, sign all four programs with the same trusted code-signing certificate before building the archives, sign Setup, regenerate hashes and repeat validation with a signed previous version. The current workflow produces unsigned builds only.
+
+To exercise the installer without touching a user's installation, supply an extracted 1.0.9 build containing both programs, notices and license.
+
+```powershell
+./tools/test-installer.ps1 -Compiler ./target/inno6/ISCC.exe -PreviousSource ./release/v1.0.9
+```
+
+This compiles test installers with unique app IDs, paths and registry keys. It checks the 1.0.9 file layout, in-place upgrade, downgrade refusal, fresh install, uninstall, shortcut placement, preservation of sample data and ownership of startup entries. Live Explorer registration is disabled in this fixture. Test the unmodified installer in a disposable Windows user profile before claiming full shell integration coverage.
+
+For mixed-DPI recovery tests, create an empty `lab/restore` directory next to the Settings executable. On a private desktop use `pomdesk-settings.exe --lab --layout-file "ABSOLUTE_PATH_TO_BIN\lab\restore\editor-window.json"`. Move and close the window, then repeat the same command. Without an explicit lab layout, the standalone editor intentionally starts at the default location.
+
+## Draft workflow
+
+`tools/draft-release.ps1` validates the local release without contacting GitHub. The optional `-Create` switch requires an authenticated GitHub CLI and a clean commit already on the official public main branch. Run it from the tested tree to retain the exact local attachments. The manual GitHub Actions workflow builds fresh attachments on Windows and creates a draft only. Recheck the hashes of any rebuild. Choose one route to avoid duplicate drafts. Neither route pushes source, creates a public release, or runs on a tag push.

@@ -6,9 +6,21 @@ PomDesk groups files into resizable, tabbed boxes on the Windows 11 x64 desktop.
 
 ## Getting started
 
-1. Extract the ZIP into a new folder.
+1. Open [official releases](https://github.com/WyattYuan/PomDesk/releases) and choose an installer or portable build. Follow the [download and verification guide](docs/downloads.md). Run the installer for your account or extract the full portable ZIP to a new folder.
 2. Start `PomDesk.exe`. Click its notification area icon to open Settings (设置中心).
 3. Select 盒子管理 → ＋ 新建盒子 to create a box. Use 设置 on its row to change its appearance or behavior. The ··· menu includes rename and folder options.
+
+### Command line
+
+The full packages include the [CLI](docs/cli.md). With PomDesk running, open a terminal in the program folder and try these read-only commands.
+
+```powershell
+.\pomdesk-cli.exe status
+.\pomdesk-cli.exe box list
+.\pomdesk-cli.exe collect preview
+```
+
+The CLI returns JSON. Applying a collection plan moves real files without a separate prompt. Review the plan before authorizing execution.
 
 ## Organizing files
 
@@ -28,14 +40,15 @@ PomDesk groups files into resizable, tabbed boxes on the Windows 11 x64 desktop.
 
 ### Optional desktop menu
 
-Run `.\PomDesk.exe --register-desktop-menu` from the extracted folder to add a per-user **PomDesk** submenu. Right-click the desktop and select **Show more options** to find it. Run `.\PomDesk.exe --unregister-desktop-menu` to remove it.
+The installer registers the desktop submenu when available. For the portable build, run `.\PomDesk.exe --register-desktop-menu` from the extracted folder to add a per-user **PomDesk** submenu. Right-click the desktop and select **Show more options** to find it. Run `.\PomDesk.exe --unregister-desktop-menu` to remove it.
 
 ### Exit, upgrade or remove
 
 - **Exit** from the tray menu (退出) or run `.\PomDesk.exe --quit`.
 - **Check for updates** in Settings → 关于 → 检查更新. PomDesk asks before downloading and installing. Online upgrades require signed builds. The bundled updater runs without PowerShell. For trusted local portable builds, select the ZIP in 从本地更新 with its generated `SHA256SUMS.txt` beside it.
 - **Upgrade manually** by exiting PomDesk, extracting the ZIP into a new folder and starting the new copy. Update the startup path and register the desktop menu again if enabled.
-- **Remove** by disabling login startup, unregistering the desktop menu if enabled, then exiting PomDesk and deleting only its program folder. Keep your storage folders.
+- **Installed copy** — Run the new installer to upgrade or remove PomDesk from Windows Settings → Apps → Installed apps. Your settings and collected files remain on disk.
+- **Remove a portable copy** by disabling login startup, unregistering the desktop menu if enabled, then exiting PomDesk and deleting only its program folder. Keep your storage folders.
 
 ## License
 
