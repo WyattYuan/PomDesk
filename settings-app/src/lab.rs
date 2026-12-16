@@ -499,6 +499,7 @@ async fn layout_check(
                 e.scope = None;
                 e.boxes.truncate(4);
                 e.draft.storage_root.clear();
+                e.cli_path = CliPath::On;
             });
             for (page, name) in pages {
                 editor.update(cx, |e, cx| e.show(page, win, cx));
@@ -959,6 +960,7 @@ pub async fn run(h: AnyWindowHandle, editor: &Entity<Editor>, cx: &mut AsyncApp)
                     default_backup: e.default_backup.clone(),
                     revision: e.baseline.revision + 1,
                     startup_legacy: true,
+                    cli_path: CliPath::On,
                     settings,
                     boxes,
                     scope: e.scope,
@@ -971,6 +973,7 @@ pub async fn run(h: AnyWindowHandle, editor: &Entity<Editor>, cx: &mut AsyncApp)
                 assert_eq!(e.targets, ["样例"]);
                 assert_eq!(e.draft.style(id.unwrap()).icon_size, 64);
                 assert!(e.startup_legacy && e.draft.login_startup);
+                assert_eq!(e.cli_path, CliPath::On);
                 assert_eq!(e.draft.storage_root,"D:\\收纳示例");
                 e.show(Page::General,win,cx);
             });

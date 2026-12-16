@@ -130,6 +130,8 @@ begin
   if not RegKeyExists(HKCU, MenuKey) or OwnMenu then
     if not Exec(AppExe, '--register-desktop-menu', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
       RaiseException('Could not register the PomDesk desktop menu.');
+  if not Exec(AppExe, '--install-cli-path', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    SuppressibleMsgBox('Could not add pomdesk-cli to your PATH. You can retry in PomDesk settings.', mbInformation, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -142,6 +144,9 @@ begin
     SuppressibleMsgBox('Please close PomDesk and retry.', mbError, MB_OK, IDOK);
     Abort;
   end;
+  if FileExists(AppExe) then
+    if not Exec(AppExe, '--uninstall-cli-path', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      SuppressibleMsgBox('Could not clean up the PomDesk entry in your PATH.', mbInformation, MB_OK, IDOK);
   if OwnMenu then begin
     if not Exec(AppExe, '--unregister-desktop-menu', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
       if OwnMenu then

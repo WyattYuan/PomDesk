@@ -258,6 +258,15 @@ pub struct BoxInfo {
     pub can_open: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum CliPath {
+    #[default]
+    Unavailable,
+    Off,
+    On,
+    External,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Opening {
     #[serde(default)]
@@ -268,6 +277,8 @@ pub struct Opening {
     pub revision: u64,
     #[serde(default)]
     pub startup_legacy: bool,
+    #[serde(default)]
+    pub cli_path: CliPath,
     pub system: Option<(bool, bool)>,
     pub settings: Settings,
     pub boxes: Vec<(u64, String)>,
@@ -355,6 +366,7 @@ pub enum Management {
     RenameBox(u64, String),
     UpdateFrom(String),
     MigrateStartup,
+    SetCliPath(bool),
     LastReport,
 }
 

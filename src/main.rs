@@ -5,6 +5,7 @@ mod app;
 mod assets;
 mod canvas;
 mod catalog;
+mod cli_path;
 mod clipboard;
 mod config;
 mod desktop_menu;
@@ -126,6 +127,13 @@ fn main() {
         use desktop_menu::Registration;
         let mut args = std::env::args().skip(1);
         let mode = match (args.next().as_deref(), args.next()) {
+            (Some(action @ ("--install-cli-path" | "--uninstall-cli-path")), None) => {
+                if let Err(e) = cli_path::setup(action == "--install-cli-path") {
+                    eprintln!("PomDesk: {e:#}");
+                    std::process::exit(1);
+                }
+                return;
+            }
             (Some("--register-desktop-menu"), None) => Some(Registration::Enable),
             (Some("--unregister-desktop-menu"), None) => Some(Registration::Disable),
             _ => None,

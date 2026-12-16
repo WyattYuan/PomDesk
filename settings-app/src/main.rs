@@ -62,6 +62,7 @@ struct Editor {
     draft: Settings,
     baseline: rebase::Baseline,
     startup_legacy: bool,
+    cli_path: CliPath,
     default_storage: Option<String>,
     default_backup: String,
     boxes: Vec<(u64, String)>,
@@ -267,6 +268,7 @@ impl Editor {
                 settings: open.settings.clone(),
             },
             startup_legacy: open.startup_legacy,
+            cli_path: open.cli_path,
             default_storage: open.default_storage,
             default_backup: open.default_backup,
             draft: open.settings,
@@ -449,6 +451,7 @@ impl Editor {
             return;
         };
         self.startup_legacy = open.startup_legacy;
+        self.cli_path = open.cli_path;
         self.default_storage = open.default_storage;
         self.default_backup = open.default_backup;
         self.saving = false;
@@ -639,6 +642,7 @@ fn main() {
         Opening {
             revision: 0,
             startup_legacy: false,
+            cli_path: Default::default(),
             default_backup: r"C:\Users\Demo\AppData\Local\PomDesk\v0.2\history".into(),
             default_storage: Some(r"C:\Users\Demo\PomDeskFiles".into()),
             system: None,

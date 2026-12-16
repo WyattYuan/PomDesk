@@ -186,6 +186,7 @@ impl Editor {
         let backups_changed = before.backup_path != self.baseline.settings.backup_path;
         self.default_storage = open.default_storage;
         self.startup_legacy = open.startup_legacy;
+        self.cli_path = open.cli_path;
         self.update_boxes(open.boxes, open.targets, open.mappings, open.box_info);
         if self.draft == sent && self.draft != self.baseline.settings {
             self.draft.clone_from(&self.baseline.settings);

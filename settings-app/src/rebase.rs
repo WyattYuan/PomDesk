@@ -97,6 +97,7 @@ mod tests {
             system: None,
             scope: None,
             startup_legacy: false,
+            cli_path: Default::default(),
             boxes: vec![(1, "工作".into())],
             mappings: Default::default(),
             box_info: Default::default(),

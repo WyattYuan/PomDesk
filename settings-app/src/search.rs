@@ -48,6 +48,11 @@ const SETTINGS: &[(Target, &str, &str)] = &[
     ),
     (
         Panel(Page::General),
+        "将 pomdesk-cli 添加到 PATH",
+        "系统 命令行 环境变量 终端 Agent",
+    ),
+    (
+        Panel(Page::General),
         "设置中心主题",
         "浅色 深色 暗色 跟随系统",
     ),
@@ -446,6 +451,7 @@ mod tests {
         assert!(hits[0].target == Tab(StylePage::Icons));
         assert!(hits[2].target == Tab(StylePage::Title));
         assert_eq!(matches("外观 文件名 字体")[0].label, "文件名字体");
+        assert_eq!(matches("path")[0].label, "将 pomdesk-cli 添加到 PATH");
         assert_eq!(matches("pomdesk")[0].label, "PomDesk");
         assert_eq!(matches("快捷键")[0].label, "临时置顶桌面");
         assert!(matches("隐藏空分类")[0].target == Mapping);

@@ -84,6 +84,11 @@ impl Desk {
             default_storage: self.default_storage().map(|p| p.display().to_string()),
             revision: self.editor_revision,
             startup_legacy: !self.lab && system::needs_startup_migration(),
+            cli_path: if self.lab {
+                Default::default()
+            } else {
+                crate::cli_path::status()
+            },
             system: (!self.lab).then(|| (system::startup_enabled(), self.hotkey)),
             settings: self.settings.editable(),
             boxes: self
@@ -410,6 +415,15 @@ impl Desk {
             M::UndoFiles => self.undo_files(),
             M::CheckUpdates => self.check_update(None),
             M::UpdateFrom(zip) => self.check_update(Some(zip.into())),
+            M::SetCliPath(enabled) => {
+                if self.lab {
+                    return Err("隔离模式不会修改用户 PATH。".into());
+                }
+                let result = crate::cli_path::set(enabled);
+                self.refresh_editor();
+                result.map_err(|e| format!("无法修改用户 PATH。{e:#}"))?;
+                self.report("用户 PATH 已更新。请重新启动终端或 Agent。");
+            }
             M::MigrateStartup => {
                 if self.lab || !system::needs_startup_migration() {
                     return Err("没有可升级的旧版启动项。".into());

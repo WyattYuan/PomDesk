@@ -479,6 +479,29 @@ impl Editor {
                         ),
                 )
             })
+            .child({
+                let label = "将 pomdesk-cli 添加到 PATH";
+                let detail = match self.cli_path {
+                    CliPath::External => "已由其他方式添加，请在系统环境变量中管理。",
+                    CliPath::Unavailable => "当前无法管理用户 PATH。",
+                    _ => "更改后请重新启动终端或 Agent。",
+                };
+                let checked = matches!(self.cli_path, CliPath::On | CliPath::External);
+                self.setting(label, detail, p).child(
+                    switch("cli-path", label, checked, p)
+                        .disabled(
+                            self.saving
+                                || !self.hosted
+                                || matches!(
+                                    self.cli_path,
+                                    CliPath::External | CliPath::Unavailable
+                                ),
+                        )
+                        .on_change(cx.listener(|e, enabled: &bool, _, cx| {
+                            e.request(Management::SetCliPath(*enabled), cx);
+                        })),
+                )
+            })
             .child(self.setting("设置中心主题", "", p).child(self.menu_button(
                 "theme",
                 theme,
