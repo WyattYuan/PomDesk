@@ -6,7 +6,7 @@ Use PowerShell 7 on Windows, the x64 MSVC build tools, Windows SDK and Rust via 
 ./build.ps1 -Check -WithDriver -Package
 ```
 
-This checks formatting, runs tests and Clippy for the host and CLI, Settings, and the standalone updater, and writes `PomDesk-v1.0.10-win-x64.zip` and `SHA256SUMS.txt` to `release/v1.0.10/`. The ZIP contains `PomDesk.exe`, `pomdesk-settings.exe`, `pomdesk-cli.exe`, `pomdesk-updater.exe`, `NOTICE.txt` and `LICENSE`. The drag-and-drop driver stays in the build tree. Add `-Offline` if dependencies are cached. Add `-LegacyBridge` to also build a ZIP in `legacy-bridge/` for older updaters that require the previous four-file layout. The bridge omits the CLI and updater. To enable them, extract the full matching release into a fresh directory.
+This checks formatting, runs tests and Clippy for the host and CLI, Settings, and the standalone updater, and writes `PomDesk-v1.0.10-win-x64.zip` and `SHA256SUMS.txt` to `release/v1.0.10/`. The ZIP contains `PomDesk.exe`, `pomdesk-settings.exe`, `pomdesk-cli.exe`, `pomdesk-updater.exe`, `NOTICE.txt` and `LICENSE`. The drag-and-drop driver stays in the build tree. Add `-Offline` if dependencies are cached.
 
 For additional package checks, run the following in a test session. The mixed-DPI case needs two monitors at different scales.
 
@@ -37,7 +37,7 @@ For Settings checks, build a separate snapshot-enabled editor in `release/qa-v1/
 
 `tools/update-lab.ps1` uses PowerShell 7.3+, a cached Cargo toolchain and either Windows SDK `rc.exe` or `llvm-rc.exe`. It builds synthetic hosts under `target/update-lab/`, reuses the production client for self-replacement and checks file hashes, failed starts, timeouts, locked files and rollback. It does not replace a running desktop instance. A single-monitor skip in `tests/package.rs` does not verify a mixed-DPI move.
 
-The Settings check is manual. It reads the latest stable GitHub Release and selects `PomDesk-Portable-x64.zip` or `PomDesk-Setup-x64.exe`. Online packages require a release digest or `SHA256SUMS.txt`, plus a trusted Authenticode certificate matching the running host for each downloaded executable. Unsigned developer builds cannot complete this path. `POMDESK_UPDATE_MANIFEST` can point to a separate HTTPS endpoint returning only `version` and `sha256`. This override only reports version information.
+The Settings check is manual. It reads the latest stable GitHub Release and selects `PomDesk-Setup-x64.exe` or `PomDesk-Windows-Portable-x64.zip`. Online packages require a release digest or `SHA256SUMS.txt`, plus a trusted Authenticode certificate matching the running host for each downloaded executable. Unsigned developer builds cannot complete this path. `POMDESK_UPDATE_MANIFEST` can point to a separate HTTPS endpoint returning only `version` and `sha256`. This override only reports version information.
 
 For a trusted local portable build, keep the full ZIP and its generated `SHA256SUMS.txt` together. The updater rejects Internet-marked files, mismatched checksums, unrelated helpers and downgrades. It rechecks the confirmed digest before signalling readiness. Program and configuration backups and `status.txt` remain in the profile's `updates` folder. The rollback tests cover the portable files and settings. Windows installer registration needs separate validation.
 
@@ -51,7 +51,7 @@ Use PowerShell 7.4+, Python 3.11+ and the tools above. The compiler helper downl
 ./tools/draft-release.ps1
 ```
 
-The release script checks the three Cargo versions and all four program resources, runs the locked checks, verifies the notices and writes three packages plus a shared checksum file to `dist/`. Use the [download guide](downloads.md) to select a package. The versioned ZIP under `dist/` is the legacy bridge. The same filename under `release/v1.0.10/` is a full development build. Never mix these directories or their manifests.
+The release script checks the three Cargo versions and all four program resources, runs the locked checks, verifies the notices and writes the installer, portable ZIP and shared `SHA256SUMS.txt` to `dist/`. Only publish these three files. See the [download guide](downloads.md).
 
 The opt-in download test serves the actual files over loopback HTTP, checks SHA-256, rejects tampering and verifies rejection of unsigned payloads. It exercises neither a live GitHub asset redirect nor successful Authenticode validation. For a signed build, sign all four programs with the same trusted code-signing certificate before building the archives, sign Setup, regenerate hashes and repeat validation with a signed previous version. The current workflow produces unsigned builds only.
 

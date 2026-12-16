@@ -5,14 +5,12 @@ param(
     [switch]$Offline,
     [switch]$WithDriver,
     [switch]$Package,
-    [switch]$LegacyBridge,
     [switch]$EditorLab,
     [string]$OutputDirectory
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ($EditorLab -and $Package) { throw 'The snapshots editor is for testing only.' }
-if ($LegacyBridge -and !$Package) { throw '-LegacyBridge requires -Package.' }
 if (!$OutputDirectory) {
     $OutputDirectory = Join-Path $PSScriptRoot ($EditorLab ? 'release/qa-v1' : 'release/v1.0.10')
 }
@@ -158,15 +156,6 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination $license -Force
     if ($Package) {
         New-PomDeskPackage $output $version @($exe, $editor, $cli, $updater, $notice, $license)
-        if ($LegacyBridge) {
-            # Earlier updaters require this exact four-entry layout and ZIP name.
-            $bridge = (New-Item -ItemType Directory -Force -Path (Join-Path $output 'legacy-bridge')).FullName
-            $notes = Join-Path $bridge '试用说明.txt'
-            $bridgeNotice = Join-Path $bridge 'NOTICE.txt'
-            [IO.File]::WriteAllText($notes, "PomDesk $version 旧版升级包。此包不含命令行工具和更新器，请从同版本完整版获取 pomdesk-cli.exe 和 pomdesk-updater.exe。许可和第三方声明见 NOTICE.txt。`r`n")
-            [IO.File]::WriteAllText($bridgeNotice, $combined.TrimEnd() + "`r`n`r`n" + [IO.File]::ReadAllText($license))
-            New-PomDeskPackage $bridge $version @($exe, $editor, $notes, $bridgeNotice)
-        }
     } else {
         Get-FileHash -LiteralPath $exe, $editor, $cli, $updater
     }

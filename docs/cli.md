@@ -4,7 +4,7 @@ Run `pomdesk-cli.exe` beside the Windows desktop host. The client uses a local n
 
 ## 中文速查
 
-从安装目录或完整便携目录运行 `pomdesk-cli.exe`。先启动同一用户会话中的 PomDesk。离线可用 `--help`、`--version` 和 `schema --json`。过渡包不含 CLI。
+从安装目录或完整便携目录运行 `pomdesk-cli.exe`。先启动同一用户会话中的 PomDesk。离线可用 `--help`、`--version` 和 `schema --json`。
 
 | 目的 | 命令 |
 | --- | --- |

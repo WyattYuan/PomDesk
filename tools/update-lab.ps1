@@ -13,10 +13,7 @@ $run = [IO.Directory]::CreateDirectory("$lab\$([guid]::NewGuid().ToString('N'))"
 $common = @('PomDesk.exe', 'pomdesk-settings.exe', 'NOTICE.txt')
 $cli = 'pomdesk-cli.exe'
 $updater = 'pomdesk-updater.exe'
-$licensed = $common + 'LICENSE'
-$withCli = $licensed + $cli
-$files = $withCli + $updater
-$legacy = $common + '试用说明.txt'
+$files = $common + 'LICENSE',$cli,$updater
 $zipName = 'PomDesk-v2.0.0-win-x64.zip'
 $build = "$lab\fixture"
 $release = "$run\本地包 [x]"
@@ -28,8 +25,7 @@ $workerVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo([IO.Path]::GetFul
 if ($workerVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid updater version' }
 foreach ($dir in $build,$old,$next,$release,$beta,$current) { [void][IO.Directory]::CreateDirectory($dir) }
 
-# Reuse the real host protocol for self-replacement and rollback. A second
-# path drives older package formats from outside the installation directory.
+# Exercise the real host protocol for self-replacement and rollback.
 foreach ($file in 'update_files.rs','update_protocol.rs','updates.rs','version.rs') {
     [IO.File]::Copy("$repo\src\$file", "$build\$file", $true)
 }
@@ -209,7 +205,7 @@ foreach ($dir in $old,$next,$beta,$current) {
         cargo rustc @flags -- -C "link-arg=$dir\$helper.res"
         [IO.File]::Copy("$target\debug\fixture.exe", "$dir\$helper")
     }
-    foreach ($file in 'LICENSE','试用说明.txt','NOTICE.txt') { [IO.File]::WriteAllText("$dir\$file", $dir) }
+    foreach ($file in 'LICENSE','extra.txt','NOTICE.txt') { [IO.File]::WriteAllText("$dir\$file", $dir) }
 }
 
 function New-TestPackage([string]$Dir, [string]$Notice = 'NOTICE.txt', [string[]]$Members = $files,
@@ -242,11 +238,8 @@ function Assert-SameFiles([string]$From, [string]$To, [string[]]$Members) {
 New-TestPackage $release
 & "$old\PomDesk.exe" reject-helper "$release\$zipName"
 Write-Output 'PASS host rejects a mismatched updater before launch'
-New-TestPackage "$run\bridge" -Members $legacy
-New-TestPackage "$run\licensed" -Members $licensed
-New-TestPackage "$run\with-cli" -Members $withCli
-New-TestPackage "$run\portable" -Name 'PomDesk-Portable-x64.zip'
-& "$old\PomDesk.exe" inspect "$run\portable\PomDesk-Portable-x64.zip" '2.0.0'
+New-TestPackage "$run\portable" -Name 'PomDesk-Windows-Portable-x64.zip'
+& "$old\PomDesk.exe" inspect "$run\portable\PomDesk-Windows-Portable-x64.zip" '2.0.0'
 $betaName = 'PomDesk-v2.0.0-beta.10-win-x64.zip'
 New-TestPackage "$run\preview" -Source $beta -Name $betaName
 & "$old\PomDesk.exe" inspect "$run\preview\$betaName" '2.0.0-beta.10' '2.0.0-beta.9'
@@ -255,7 +248,7 @@ New-TestPackage "$run\preview" -Source $beta -Name $betaName
 Write-Output 'PASS numeric beta ordering, no stable downgrade, beta to stable'
 New-TestPackage "$run\missing" -Members $common
 & "$old\PomDesk.exe" reject "$run\missing\$zipName" '文件数量错误'
-New-TestPackage "$run\extra" -Members ($files + '试用说明.txt')
+New-TestPackage "$run\extra" -Members ($files + 'extra.txt')
 & "$old\PomDesk.exe" reject "$run\extra\$zipName" '文件数量错误'
 New-TestPackage "$run\duplicate" 'LICENSE'
 & "$old\PomDesk.exe" reject "$run\duplicate\$zipName" '无效的文件'
@@ -271,10 +264,11 @@ New-TestPackage "$run\switch"
 [void][IO.Directory]::CreateDirectory("$old\config")
 & "$old\PomDesk.exe" reject-setup "$release\$zipName"
 Write-Output 'PASS setup rejected outside current user installation'
-foreach ($package in 'bridge','licensed','with-cli') {
-    & "$old\PomDesk.exe" reject-install "$run\$package\$zipName" '完整更新包'
+foreach ($count in 4,5) {
+    New-TestPackage "$run\incomplete-$count" -Members $files[0..($count-1)]
+    & "$old\PomDesk.exe" reject "$run\incomplete-$count\$zipName" '文件数量错误'
 }
-New-TestPackage "$run\bad-doc" -Members ($legacy + $cli)
+New-TestPackage "$run\bad-doc" -Members ($common + 'extra.txt',$cli,$updater)
 & "$old\PomDesk.exe" reject "$run\bad-doc\$zipName" 'LICENSE'
 [IO.File]::Copy("$next\pomdesk-settings.exe","$run\settings-good.exe")
 [IO.File]::Copy("$old\pomdesk-settings.exe","$next\pomdesk-settings.exe",$true)
@@ -302,26 +296,14 @@ Write-Output 'PASS incomplete upgrades, invalid document, missing CLI checksum, 
 & "$old\PomDesk.exe" install "$run\switch\$zipName" $release
 Write-Output 'PASS missing/extra/duplicate entries, path traversal, bad checksum, Internet zone, post-confirmation substitution'
 
-foreach ($case in 'self-update','self-rollback','success','legacy','licensed','with-cli','migration','from-license','from-cli','crash','locked','locked-cli','locked-updater','tamper','hang') {
-    $before = switch ($case) {
-        { $_ -in 'migration','legacy','locked','crash' } { $legacy }
-        { $_ -in 'from-license','licensed' } { $licensed }
-        { $_ -in 'from-cli','with-cli' } { $withCli }
-        default { $files }
-    }
-    $after = if ($case -in 'legacy','licensed','with-cli') { $before } else { $files }
-    $source = switch ($case) {
-        'legacy' { "$run\bridge" }
-        { $_ -in 'licensed','with-cli' } { "$run\$case" }
-        default { $release }
-    }
-    $success = $case -in 'self-update','success','legacy','licensed','with-cli','migration','from-license','from-cli'
+foreach ($case in 'self-update','self-rollback','success','crash','locked','locked-cli','locked-updater','tamper','hang') {
+    $success = $case -in 'self-update','success'
     $app = "$run\app-$case"
     $config = [IO.Directory]::CreateDirectory("$app\config").FullName
     $selfUpdate = $case -in 'self-update','self-rollback'
     $baseline = if ($selfUpdate) { $current } else { $old }
     if ($case -eq 'self-rollback') { [IO.File]::WriteAllText("$app\crash", 'yes') }
-    foreach ($file in $before) { [IO.File]::Copy("$baseline\$file", "$app\$file") }
+    foreach ($file in $files) { [IO.File]::Copy("$baseline\$file", "$app\$file") }
     [IO.File]::WriteAllText("$app\personal.txt", 'keep')
     [IO.File]::WriteAllText("$config\layout.json", 'original')
     [IO.File]::WriteAllText("$config\settings.json", 'previous')
@@ -334,8 +316,8 @@ foreach ($case in 'self-update','self-rollback','success','legacy','licensed','w
     try {
         $action = if ($selfUpdate) { 'self-update' } else { 'install' }
         $archive = if ($case -in 'self-update','self-rollback','success','crash','locked-updater') {
-            "$run\portable\PomDesk-Portable-x64.zip"
-        } else { "$source\$zipName" }
+            "$run\portable\PomDesk-Windows-Portable-x64.zip"
+        } else { "$release\$zipName" }
         & "$app\PomDesk.exe" $action $archive
         $backup = (Get-ChildItem -LiteralPath "$config\updates" -Directory).FullName
         $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -346,20 +328,16 @@ foreach ($case in 'self-update','self-rollback','success','legacy','licensed','w
             if ($timer.Elapsed.TotalSeconds -gt 45) { throw "Timeout in $case ($state) at $backup" }
         } until ($state.StartsWith('已') -and ($success -or [IO.File]::Exists("$app\restarted")))
     } finally { if ($lock) { $lock.Dispose() } }
-    Assert-SameFiles $baseline $backup $before
+    Assert-SameFiles $baseline $backup $files
     if ([IO.File]::ReadAllText("$app\personal.txt") -ne 'keep') { throw 'Personal file changed' }
-    if ('试用说明.txt' -in $before -and '试用说明.txt' -notin $after) { Assert-SameFiles $baseline $app '试用说明.txt' }
     if ($success) {
-        Assert-SameFiles $next $app $after
+        Assert-SameFiles $next $app $files
         if ($state -notlike '已更新*' -or [IO.File]::ReadAllText("$config\layout.json") -ne 'new') { throw $state }
     } else {
         if ($case -in 'self-rollback','crash','hang' -and $state -notlike '*启动失败或超时*') { throw "Unexpected failure in $case ($state)" }
         if ($case -eq 'tamper' -and $state -notlike '*发生变化*') { throw "Missing staged content check ($state)" }
         if ($case -like 'locked*' -and $state -notlike '*无法替换*') { throw "Unexpected failure in $case ($state)" }
-        Assert-SameFiles $baseline $app $before
-        foreach ($file in $after) {
-            if ($file -notin $before -and [IO.File]::Exists("$app\$file")) { throw "Unexpected $file after rollback" }
-        }
+        Assert-SameFiles $baseline $app $files
         if ($state -notlike '已回滚*' -or [IO.File]::ReadAllText("$config\layout.json") -ne 'original' -or
             [IO.File]::ReadAllText("$config\settings.json") -ne 'previous' -or [IO.File]::Exists("$config\layout.bak") -or
             [IO.File]::Exists("$config\config.pending")) {

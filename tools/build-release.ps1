@@ -27,7 +27,7 @@ try {
     $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-msvc'
     if (!$Offline) { rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt,clippy }
     $source = Join-Path $PWD "release/v$version"
-    ./build.ps1 -Check -Offline:$Offline -Package -LegacyBridge -OutputDirectory $source
+    ./build.ps1 -Check -Offline:$Offline -Package -OutputDirectory $source
     python tools/third-party-notices.py --check
     ./tools/assemble-release.ps1 -Source $source -Version $version -Compiler $Compiler
     $previous = $env:POMDESK_DIST, $env:POMDESK_BIN, $env:CARGO_TARGET_DIR

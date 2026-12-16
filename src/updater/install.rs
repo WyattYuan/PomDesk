@@ -1,5 +1,5 @@
-use super::package::{assert_cli, assert_installed, read_package};
-use crate::update_files::{assert_local_path, assert_updater, Identity, UPDATER};
+use super::package::{assert_installed, read_package, FILES};
+use crate::update_files::{assert_local_path, assert_updater};
 use anyhow::{bail, ensure, Context, Result};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
@@ -13,17 +13,14 @@ use windows::Win32::Foundation::{
     GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_LOCK_VIOLATION,
     ERROR_SHARING_VIOLATION, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0,
 };
-use windows::Win32::Storage::FileSystem::{MoveFileW, FILE_SHARE_READ};
+use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows::Win32::System::{
     Com::{CoCreateGuid, CoTaskMemFree},
     Threading::*,
 };
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY};
 
-const CLI: &str = "pomdesk-cli.exe";
 const HOST: &str = "PomDesk.exe";
-const COMMON: [&str; 3] = ["pomdesk-settings.exe", "NOTICE.txt", HOST];
-const DOCUMENTS: [&str; 2] = ["LICENSE", "试用说明.txt"];
 const CONFIGS: [&str; 4] = [
     "layout.json",
     "layout.bak",
@@ -61,37 +58,6 @@ fn present(path: &Path) -> Result<bool> {
             Ok(true)
         }
     }
-}
-
-fn installed_files(app: &Path, current: &str, incoming: &[&str]) -> Result<Vec<&'static str>> {
-    ensure!(
-        Identity::read(&app.join(HOST))?.matches(HOST, current),
-        "当前主程序版本与更新请求不符。"
-    );
-    let mut files = Vec::new();
-    for name in DOCUMENTS {
-        if present(&app.join(name))? {
-            files.push(name);
-        }
-    }
-    ensure!(!files.is_empty(), "当前安装缺少许可文件或试用说明。");
-    for name in COMMON {
-        ensure!(present(&app.join(name))?, "当前安装缺少 {name}。");
-        files.push(name);
-    }
-    for name in [CLI, UPDATER] {
-        let path = app.join(name);
-        if present(&path)? {
-            ensure!(incoming.contains(&name), "请使用包含 {name} 的完整更新包。");
-            if name == CLI {
-                assert_cli(&path, current)?;
-            } else {
-                assert_updater(&path, current)?;
-            }
-            files.push(name);
-        }
-    }
-    Ok(files)
 }
 
 fn clean_command(executable: &Path) -> Command {
@@ -152,7 +118,6 @@ fn launch(app: &Path, signal: Option<&str>) -> Result<Child> {
 
 struct Payload {
     version: String,
-    files: Vec<&'static str>,
     hashes: super::package::Checksums,
     // Keep the verified installer open without write/delete sharing until it exits.
     setup: Option<(PathBuf, fs::File)>,
@@ -172,9 +137,6 @@ pub(super) fn verify_installation(app: &Path, version: &str) -> Result<()> {
             && present(&app.join("unins000.dat"))?,
         "无法确认本用户的 PomDesk 安装目录。"
     );
-    for name in ["LICENSE", "NOTICE.txt", "pomdesk-settings.exe"] {
-        ensure!(present(&app.join(name))?, "当前安装缺少 {name}。");
-    }
     assert_installed(app, version)
 }
 
@@ -187,7 +149,6 @@ fn prepare(app: &Path, path: &Path, current: &str, pin: &str, stage: &Path) -> R
         let pkg = read_package(path, current, Some((stage, pin)))?;
         return Ok(Payload {
             version: pkg.version,
-            files: pkg.files,
             hashes: pkg.hashes,
             setup: None,
         });
@@ -232,14 +193,6 @@ fn prepare(app: &Path, path: &Path, current: &str, pin: &str, stage: &Path) -> R
     super::signature::verify(path, &app.join(HOST))?;
     Ok(Payload {
         version,
-        files: vec![
-            "LICENSE",
-            CLI,
-            UPDATER,
-            "pomdesk-settings.exe",
-            "NOTICE.txt",
-            HOST,
-        ],
         hashes: Default::default(),
         setup: Some((path.to_owned(), file)),
     })
@@ -249,11 +202,10 @@ struct Stage(PathBuf);
 
 impl Drop for Stage {
     fn drop(&mut self) {
-        for file in COMMON.into_iter().chain(DOCUMENTS).chain([
-            CLI,
-            UPDATER,
-            super::update_protocol::filename(true),
-        ]) {
+        for file in FILES
+            .into_iter()
+            .chain([super::update_protocol::filename(true)])
+        {
             let _ = fs::remove_file(self.0.join(file));
         }
         let _ = fs::remove_dir(&self.0);
@@ -265,7 +217,6 @@ struct Install<'a> {
     config: &'a Path,
     stage: &'a Path,
     backup: &'a Path,
-    installed: &'a [&'static str],
     changed: Vec<&'static str>,
     candidate: Option<Child>,
 }
@@ -279,10 +230,7 @@ impl Install<'_> {
         signal: &str,
     ) -> Result<()> {
         // The host may take up to 30 seconds to exit. Recheck helpers after the wait.
-        ensure!(
-            installed_files(self.app, current, &payload.files)? == self.installed,
-            "等待退出期间安装目录发生变化。"
-        );
+        assert_installed(self.app, current)?;
         for name in CONFIGS {
             let path = self.config.join(name);
             if present(&path)? {
@@ -296,12 +244,12 @@ impl Install<'_> {
                 .current_dir(self.app)
                 .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"])
                 .spawn()?;
-            self.changed.extend_from_slice(&payload.files);
+            self.changed.extend_from_slice(&FILES);
             ensure!(process.wait()?.success(), "安装程序执行失败。");
             verify_installation(self.app, &payload.version)?;
         } else {
             super::package::verify_staged(self.stage, &payload.hashes)?;
-            self.replace_portable(&payload.files)?;
+            self.replace_portable()?;
         }
         let child = self.candidate.insert(launch(self.app, Some(signal))?);
         let handles = [HANDLE(child.as_raw_handle()), event];
@@ -313,22 +261,11 @@ impl Install<'_> {
         Ok(())
     }
 
-    fn replace_portable(&mut self, files: &[&'static str]) -> Result<()> {
-        for &name in files {
+    fn replace_portable(&mut self) -> Result<()> {
+        for name in FILES {
             let src = self.stage.join(name);
             let dest = self.app.join(name);
-            if self.installed.contains(&name) {
-                retry_image(|| fs::rename(&src, &dest))
-                    .with_context(|| format!("无法替换 {name}"))?;
-            } else {
-                // MoveFileW fails if another file appeared since the preflight check.
-                unsafe {
-                    MoveFileW(
-                        &HSTRING::from(src.as_os_str()),
-                        &HSTRING::from(dest.as_os_str()),
-                    )?
-                };
-            }
+            retry_image(|| fs::rename(&src, &dest)).with_context(|| format!("无法替换 {name}"))?;
             self.changed.push(name);
         }
         Ok(())
@@ -344,14 +281,9 @@ impl Install<'_> {
         for &name in self.changed.iter().rev() {
             let staged = self.stage.join(name);
             let live = self.app.join(name);
-            if self.installed.contains(&name) {
-                fs::copy(self.backup.join(name), &staged)?;
-                retry_image(|| fs::rename(&staged, &live))
-                    .with_context(|| format!("无法还原 {name}"))?;
-            } else {
-                retry_image(|| fs::rename(&live, &staged))
-                    .with_context(|| format!("无法撤回 {name}"))?;
-            }
+            fs::copy(self.backup.join(name), &staged)?;
+            retry_image(|| fs::rename(&staged, &live))
+                .with_context(|| format!("无法还原 {name}"))?;
         }
         if self.candidate.is_some() || (setup && !self.changed.is_empty()) {
             for name in CONFIGS {
@@ -400,7 +332,7 @@ fn install() -> Result<()> {
     if let Ok(next) = env::var("POMDESK_NEXT") {
         ensure!(next == package.version, "更新版本与确认的版本不符。");
     }
-    let installed = installed_files(&app, &current, &package.files)?;
+    assert_installed(&app, &current)?;
     let updates = config.join("updates");
     fs::create_dir_all(&updates)?;
     assert_local_path(&updates)?;
@@ -422,7 +354,7 @@ fn install() -> Result<()> {
         path
     };
     let status = backup.join("status.txt");
-    for name in &installed {
+    for name in FILES {
         let destination = backup.join(name);
         if destination != running {
             fs::copy(app.join(name), destination)?;
@@ -443,7 +375,6 @@ fn install() -> Result<()> {
         config: &config,
         stage: &stage.0,
         backup: &backup,
-        installed: &installed,
         changed: Vec::new(),
         candidate: None,
     };

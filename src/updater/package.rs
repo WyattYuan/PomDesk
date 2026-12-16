@@ -18,14 +18,15 @@ const MAIN: &str = "PomDesk.exe";
 const LIST: &str = "SHA256SUMS.txt";
 pub(super) type Checksums = BTreeMap<String, String>;
 
+pub(super) const FILES: [&str; 6] = ["LICENSE", CLI, UPDATER, EDITOR, "NOTICE.txt", MAIN];
+
 pub struct Package {
     pub version: String,
     pub sha256: String,
-    pub files: Vec<&'static str>,
     pub hashes: Checksums,
 }
 
-pub fn assert_cli(path: &Path, version: &str) -> Result<()> {
+fn assert_cli(path: &Path, version: &str) -> Result<()> {
     ensure!(
         Identity::read(path).is_ok_and(|info| info.matches(CLI, version)),
         "{} 不是与主程序版本匹配的 PomDesk 命令行工具。",
@@ -118,27 +119,15 @@ pub(super) fn hex_hash(bytes: &[u8]) -> String {
 }
 
 fn package_name(name: &str) -> Result<Option<&str>> {
-    if name == "PomDesk-Portable-x64.zip" {
+    if name == super::update_protocol::filename(false) {
         return Ok(None);
     }
     let version = name
         .strip_prefix("PomDesk-v")
         .and_then(|s| s.strip_suffix("-win-x64.zip"))
-        .context("请选择 PomDesk-v版本号-win-x64.zip 或 PomDesk-Portable-x64.zip。")?;
+        .context("请选择 PomDesk-v版本号-win-x64.zip 或 PomDesk-Windows-Portable-x64.zip。")?;
     super::version(version)?;
     Ok(Some(version))
-}
-
-fn members(count: usize, license: bool) -> Result<Vec<&'static str>> {
-    let mut files = match count {
-        4 if !license => vec!["试用说明.txt"],
-        4 => vec!["LICENSE"],
-        5 => vec!["LICENSE", CLI],
-        6 => vec!["LICENSE", CLI, UPDATER],
-        _ => bail!("更新包文件数量错误。"),
-    };
-    files.extend(["pomdesk-settings.exe", "NOTICE.txt", MAIN]);
-    Ok(files)
 }
 
 // The release builder emits short, single-disk archives. Check the original
@@ -152,19 +141,18 @@ fn archive_count(data: &[u8]) -> Result<usize> {
         "无效的 ZIP 目录。"
     );
     let count = u16::from_le_bytes([footer[10], footer[11]]) as usize;
-    ensure!((4..=6).contains(&count), "更新包文件数量错误。");
+    ensure!(count == FILES.len(), "更新包文件数量错误。");
     Ok(count)
 }
 
-fn unpack(data: &[u8], dir: Option<&Path>, hashes: &mut Checksums) -> Result<Vec<&'static str>> {
+fn unpack(data: &[u8], dir: Option<&Path>, hashes: &mut Checksums) -> Result<()> {
     let count = archive_count(data)?;
     let mut archive = ZipArchive::new(Cursor::new(data)).context("无效的文件或 ZIP 目录。")?;
     ensure!(archive.len() == count, "无效的文件：更新包中存在重复项。");
-    let files = members(count, archive.file_names().any(|name| name == "LICENSE"))?;
     if let Some(dir) = dir {
         assert_local_path(dir)?;
     }
-    for &name in &files {
+    for name in FILES {
         let mut entry = archive
             .by_name(name)
             .with_context(|| format!("缺少或无效的文件 {name}。"))?;
@@ -197,10 +185,10 @@ fn unpack(data: &[u8], dir: Option<&Path>, hashes: &mut Checksums) -> Result<Vec
             File::create_new(dir.join(name))?.write_all(&bytes)?;
         }
     }
-    Ok(files)
+    Ok(())
 }
 
-fn staged_version(dir: &Path, files: &[&str], expected: Option<&str>) -> Result<String> {
+fn staged_version(dir: &Path, expected: Option<&str>) -> Result<String> {
     let info = Identity::read(&dir.join(MAIN)).context("主程序版本与更新包不符。")?;
     let version = info
         .field("ProductVersion")
@@ -209,24 +197,22 @@ fn staged_version(dir: &Path, files: &[&str], expected: Option<&str>) -> Result<
         info.matches(MAIN, &version) && expected.is_none_or(|v| v == version),
         "主程序版本与更新包不符。"
     );
-    if files.contains(&CLI) {
-        assert_cli(&dir.join(CLI), &version)?;
-    }
-    if files.contains(&UPDATER) {
-        assert_updater(&dir.join(UPDATER), &version)?;
-        ensure!(
-            Identity::read(&dir.join(EDITOR)).is_ok_and(|i| i.matches(EDITOR, &version)),
-            "设置中心版本与主程序不符。"
-        );
-    }
+    assert_cli(&dir.join(CLI), &version)?;
+    assert_updater(&dir.join(UPDATER), &version)?;
+    ensure!(
+        Identity::read(&dir.join(EDITOR)).is_ok_and(|i| i.matches(EDITOR, &version)),
+        "设置中心版本与主程序不符。"
+    );
     Ok(version)
 }
 
 pub fn assert_installed(dir: &Path, version: &str) -> Result<()> {
-    for name in [MAIN, EDITOR, CLI, UPDATER] {
-        assert_local_path(&dir.join(name))?;
+    for name in FILES {
+        let path = dir.join(name);
+        assert_local_path(&path)?;
+        ensure!(path.is_file(), "当前安装缺少 {name}。");
     }
-    staged_version(dir, &[MAIN, CLI, UPDATER], Some(version))?;
+    staged_version(dir, Some(version))?;
     Ok(())
 }
 
@@ -284,7 +270,7 @@ fn inspect(
         }
     };
     let mut hashes = Checksums::new();
-    let files = unpack(&data, Some(dir), &mut hashes)?;
+    unpack(&data, Some(dir), &mut hashes)?;
     if let Some(expected) = &expected {
         for (file, hash) in &hashes {
             ensure!(
@@ -293,7 +279,7 @@ fn inspect(
             );
         }
     }
-    let version = staged_version(dir, &files, declared)?;
+    let version = staged_version(dir, declared)?;
     ensure!(
         super::newer(&version, current)?,
         "更新包的版本必须高于当前版本。"
@@ -313,7 +299,6 @@ fn inspect(
     Ok(Package {
         version,
         sha256,
-        files,
         hashes,
     })
 }
@@ -351,26 +336,31 @@ mod tests {
         fake[..2].copy_from_slice(b"MZ");
         fake[60] = 64;
         fake[64..].copy_from_slice(b"PE\0\0\x64\x86");
-        for name in members(count, true)? {
-            zip.start_file(name, SimpleFileOptions::default())?;
+        for name in &FILES[..count] {
+            zip.start_file(*name, SimpleFileOptions::default())?;
             zip.write_all(&fake)?;
         }
         Ok(zip.finish()?.into_inner())
     }
 
     #[test]
-    fn legacy_and_complete_archives_reject_windows_and_unix_links() -> Result<()> {
-        for count in 4..=6 {
-            let mut bytes = fixture(count)?;
-            let files = unpack(&bytes, None, &mut Checksums::new())?;
-            assert_eq!(files.len(), count);
-            let start = ZipArchive::new(Cursor::new(&bytes))?
-                .by_name(MAIN)?
-                .central_header_start() as usize;
-            for attrs in [0x400_u32, 0xa0000000] {
-                bytes[start + 38..start + 42].copy_from_slice(&attrs.to_le_bytes());
-                assert!(unpack(&bytes, None, &mut Checksums::new()).is_err());
-            }
+    fn incomplete_archives_are_rejected() -> Result<()> {
+        for count in [4, 5] {
+            assert!(unpack(&fixture(count)?, None, &mut Checksums::new()).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn complete_archives_reject_windows_and_unix_links() -> Result<()> {
+        let mut bytes = fixture(FILES.len())?;
+        unpack(&bytes, None, &mut Checksums::new())?;
+        let start = ZipArchive::new(Cursor::new(&bytes))?
+            .by_name(MAIN)?
+            .central_header_start() as usize;
+        for attrs in [0x400_u32, 0xa0000000] {
+            bytes[start + 38..start + 42].copy_from_slice(&attrs.to_le_bytes());
+            assert!(unpack(&bytes, None, &mut Checksums::new()).is_err());
         }
         Ok(())
     }
@@ -379,7 +369,7 @@ mod tests {
     fn changed_staged_executable_is_rejected() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let mut hashes = Checksums::new();
-        unpack(&fixture(6)?, Some(temp.path()), &mut hashes)?;
+        unpack(&fixture(FILES.len())?, Some(temp.path()), &mut hashes)?;
         verify_staged(temp.path(), &hashes)?;
         std::fs::write(temp.path().join(UPDATER), b"changed")?;
         assert!(verify_staged(temp.path(), &hashes).is_err());

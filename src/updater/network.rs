@@ -370,7 +370,7 @@ mod tests {
             "draft": false,
             "assets": [
                 {"name": "PomDesk-Setup-x64.exe", "digest": format!("sha256:{}", "ac".repeat(32))},
-                {"name": "PomDesk-Portable-x64.zip", "digest": format!("sha256:{}", "bc".repeat(32))},
+                {"name": "PomDesk-Windows-Portable-x64.zip", "digest": format!("sha256:{}", "bc".repeat(32))},
             ]
         });
         for (installed, expected) in [(true, "ac"), (false, "bc")] {
@@ -387,7 +387,9 @@ mod tests {
         let mut release = Release {
             version: "99.1.2".into(),
             sha256: "ab".repeat(32),
-            url: Some(format!("{DOWNLOAD}/v99.1.2/PomDesk-Portable-x64.zip")),
+            url: Some(format!(
+                "{DOWNLOAD}/v99.1.2/PomDesk-Windows-Portable-x64.zip"
+            )),
             installed: false,
         };
         assert!(download_url(&release).is_ok());

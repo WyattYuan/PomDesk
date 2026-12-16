@@ -19,7 +19,7 @@ pub fn filename(installed: bool) -> &'static str {
     if installed {
         "PomDesk-Setup-x64.exe"
     } else {
-        "PomDesk-Portable-x64.zip"
+        "PomDesk-Windows-Portable-x64.zip"
     }
 }
 

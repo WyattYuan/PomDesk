@@ -17,17 +17,14 @@ foreach ($name in $programs) {
     }
 }
 $dist = [IO.Directory]::CreateDirectory("$root/dist").FullName
-$portable = "$dist/PomDesk-Portable-x64.zip"
+$portable = "$dist/PomDesk-Windows-Portable-x64.zip"
 $setup = "$dist/PomDesk-Setup-x64.exe"
-$bridge = "$dist/PomDesk-v$Version-win-x64.zip"
 Copy-Item -LiteralPath "$Source/PomDesk-v$Version-win-x64.zip" -Destination $portable -Force
-Copy-Item -LiteralPath "$Source/legacy-bridge/PomDesk-v$Version-win-x64.zip" -Destination $bridge -Force
 & $Compiler "/DSourceDir=$Source" "/DAppVersion=$Version" "/O$dist" "$root/installer/PomDesk.iss"
 if ($LASTEXITCODE -or (Get-Item -LiteralPath $setup).VersionInfo.ProductVersion.Trim() -cne $Version) {
     throw 'Installer build or version check failed.'
 }
-# Both generations of local updater verify individual executable hashes too.
-$paths = @($setup,$portable,$bridge) + @($programs | ForEach-Object { "$Source/$_" })
+$paths = @($setup,$portable) + @($programs | ForEach-Object { "$Source/$_" })
 Get-FileHash -Algorithm SHA256 -LiteralPath $paths | ForEach-Object {
     '{0}  {1}' -f $_.Hash, [IO.Path]::GetFileName($_.Path)
 } | Set-Content -Encoding ascii -LiteralPath "$dist/SHA256SUMS.txt"
@@ -38,12 +35,10 @@ foreach ($key in 'POMDESK_APP','POMDESK_CURRENT','POMDESK_ZIP') {
 try {
     $env:POMDESK_APP = $Source
     $env:POMDESK_CURRENT = '1.0.9'
-    foreach ($zip in $portable,$bridge) {
-        $env:POMDESK_ZIP = $zip
-        $pkg = & "$Source/pomdesk-updater.exe" inspect | ConvertFrom-Json
-        if ($LASTEXITCODE -or $pkg.version -cne $Version -or $pkg.sha256 -ne (Get-FileHash $zip).Hash) {
-            throw "Updater rejected $zip"
-        }
+    $env:POMDESK_ZIP = $portable
+    $pkg = & "$Source/pomdesk-updater.exe" inspect | ConvertFrom-Json
+    if ($LASTEXITCODE -or $pkg.version -cne $Version -or $pkg.sha256 -ne (Get-FileHash $portable).Hash) {
+        throw "Updater rejected $portable"
     }
 } finally {
     foreach ($key in $old.Keys) {
