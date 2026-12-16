@@ -1,7 +1,21 @@
 use super::*;
+use crate::agent_api::{fail, ok};
 use crate::preferences::{CommandToEditor as Reply, MoveItem, Rules};
 use crate::transfer::{self, Action as FileAction, Conflict, Origins, Outcome, Request, Status};
 use rules::Mode;
+use serde_json::{json, Value};
+type Responder = std::sync::mpsc::Sender<Value>;
+struct AgentPlan {
+    id: String,
+    created: Instant,
+    preview: Preview,
+    stamps: Vec<(u64, u64)>,
+}
+fn stamp(p: &Path) -> io::Result<(u64, u64)> {
+    let m = fs::symlink_metadata(p)?;
+    Ok((m.file_size(), m.last_write_time()))
+}
+
 use std::{
     fs, io,
     os::windows::fs::MetadataExt,
@@ -18,6 +32,7 @@ fn explain(e: io::Error) -> String {
     e.to_string()
 }
 enum Intent {
+    Agent(String, Responder),
     Paste(u32),
     Move,
     Undo,
@@ -27,6 +42,7 @@ enum Intent {
     Dissolve(Box<Group>, Option<usize>),
 }
 enum Job {
+    AgentScan(Rules, Responder),
     Scan(Rules, Mode),
     Legacy(Rules, Vec<(PathBuf, String)>),
     Acknowledge(transfer::Returns),
@@ -36,6 +52,7 @@ enum Job {
     Recover,
 }
 enum Response {
+    AgentScan(Box<Rules>, Responder, io::Result<rules::Scan>),
     Scan(Box<Rules>, Mode, io::Result<rules::Scan>),
     Results(Vec<Outcome>, Intent, io::Result<transfer::Returns>),
     Acknowledged(io::Result<()>),
@@ -49,6 +66,8 @@ pub(super) struct Preview {
     origins: Origins,
 }
 pub(super) struct Transfers {
+    plan: Option<AgentPlan>,
+    results: std::collections::VecDeque<(String, Value)>,
     pub(super) last: String,
     pub(super) desktop: Option<PathBuf>,
     pub(super) preview: Option<Preview>,
@@ -98,6 +117,15 @@ impl Transfers {
                     break;
                 }
                 let result = match job {
+                    Job::AgentScan(rules, reply) => {
+                        let scan = root
+                            .as_deref()
+                            .ok_or_else(|| io::Error::other("桌面暂不可用。"))
+                            .and_then(|dir| {
+                                rules::Watch::default().scan(dir, &rules, Mode::Manual)
+                            });
+                        Response::AgentScan(Box::new(rules), reply, scan)
+                    }
                     Job::Scan(rules, mode) => {
                         let scan = root
                             .as_ref()
@@ -128,7 +156,11 @@ impl Transfers {
                     ),
                     Job::Execute(requests, policy, origins, intent) => {
                         let results = if let Some(ids) = origins {
-                            transfer::execute_checked(&journal, &requests, policy, &stop, &ids)
+                            if matches!(intent, Intent::Agent(..)) {
+                                transfer::execute_plan(&journal, &requests, &stop, &ids)
+                            } else {
+                                transfer::execute_checked(&journal, &requests, policy, &stop, &ids)
+                            }
                         } else {
                             transfer::execute(&journal, &requests, policy, &stop)
                         };
@@ -142,6 +174,8 @@ impl Transfers {
             }
         });
         let mut state = Self {
+            plan: None,
+            results: Default::default(),
             last: "本次启动后还没有文件操作记录。".into(),
             desktop,
             preview: None,
@@ -392,14 +426,16 @@ impl Desk {
     pub(super) fn validate_storage(&self, settings: &Settings) -> Explain<()> {
         self.storage(settings).map(drop)
     }
-    pub(super) unsafe fn create_managed(&mut self, title: &str) -> Option<Tab> {
-        let result = self.storage(&self.settings).and_then(|root| {
+    pub(super) fn managed_tab(&self, title: &str) -> Explain<Tab> {
+        self.storage(&self.settings).and_then(|root| {
             let path = proposed(&root.path, title, &HashSet::new())?;
             let _guard = root.open()?;
             fs::create_dir(&path).map_err(explain)?;
             Ok(Tab::new(title.into(), Content::Managed(path)))
-        });
-        match result {
+        })
+    }
+    pub(super) unsafe fn create_managed(&mut self, title: &str) -> Option<Tab> {
+        match self.managed_tab(title) {
             Ok(tab) => Some(tab),
             Err(e) => {
                 self.report(&e);
@@ -455,7 +491,7 @@ impl Desk {
             })
     }
 
-    unsafe fn plan(&mut self, scan: rules::Scan, manual: bool) -> Explain<()> {
+    fn prepare_collection(&self, scan: rules::Scan, manual: bool) -> Explain<(Preview, usize)> {
         let storage = self.storage(&self.settings)?;
         let root = &storage.path;
         let mut directories = HashMap::<String, PathBuf>::new();
@@ -544,6 +580,115 @@ impl Desk {
                 label,
             ));
         }
+        Ok((
+            Preview {
+                storage,
+                layout: self.layout.clone(),
+                settings: self.settings.clone(),
+                planned,
+                origins,
+            },
+            unmatched,
+        ))
+    }
+    pub(super) fn agent_preview(&mut self, reply: Responder) -> Explain<()> {
+        self.validate_storage(&self.settings)?;
+        self.files
+            .send(Job::AgentScan(self.settings.rules.clone(), reply));
+        Ok(())
+    }
+    fn agent_plan(&mut self, mut scan: rules::Scan) -> Explain<Value> {
+        let matched = std::mem::take(&mut scan.matched_rules);
+        let skipped = std::mem::take(&mut scan.skipped)
+            .into_iter()
+            .map(|(path, reason)| json!({"source":path,"reason":reason}))
+            .collect::<Vec<_>>();
+        let (preview, unmatched) = self.prepare_collection(scan, true)?;
+        let id = format!(
+            "{:?}",
+            unsafe { windows::Win32::System::Com::CoCreateGuid() }.map_err(|e| e.to_string())?
+        );
+        let mut items = Vec::new();
+        let mut stamps = Vec::new();
+        for (r, label) in &preview.planned {
+            let target = transfer::target_path(r);
+            let rule = matched.get(&r.source);
+            stamps.push(stamp(&r.source).map_err(explain)?);
+            items.push(json!({"source":r.source,"destination":target,"category":label,"rule":rule,
+            "conflict":!matches!(fs::symlink_metadata(&target),Err(e) if e.kind()==io::ErrorKind::NotFound)}));
+        }
+        let data = json!({"plan_id":id,"ttl_seconds":300,"items":items,"unmatched":unmatched,"skipped":skipped});
+        self.files.plan = Some(AgentPlan {
+            id,
+            created: Instant::now(),
+            preview,
+            stamps,
+        });
+        Ok(data)
+    }
+    pub(super) fn collection_result(&self, id: &str) -> Option<Value> {
+        self.files
+            .results
+            .iter()
+            .find(|(key, _)| key == id)
+            .map(|(_, v)| v.clone())
+    }
+    pub(super) unsafe fn agent_apply(&mut self, id: &str, reply: Responder) -> Explain<Value> {
+        let stale = || {
+            fail(
+                "plan_stale",
+                "Plan expired or inputs changed. Preview again.",
+            )
+        };
+        if !self.files.plan.as_ref().is_some_and(|p| p.id == id) {
+            return Ok(stale());
+        }
+        let plan = self.files.plan.take().unwrap();
+        let preview = plan.preview;
+        if plan.created.elapsed().as_secs() >= 300
+            || preview.layout != self.layout
+            || preview.settings != self.settings
+        {
+            return Ok(stale());
+        }
+        let mut paths = Vec::new();
+        let mut targets = HashSet::new();
+        for ((r, _), before) in preview.planned.iter().zip(plan.stamps) {
+            if stamp(&r.source).ok() != Some(before) {
+                return Ok(stale());
+            }
+            let target = transfer::target_path(r);
+            if !matches!(fs::symlink_metadata(&target),Err(e) if e.kind()==io::ErrorKind::NotFound)
+                || lexical_path_key(&target).is_none_or(|key| !targets.insert(key))
+            {
+                return Ok(fail(
+                    "conflict",
+                    format!("Target exists or is inaccessible: {}", target.display()),
+                ));
+            }
+            paths.push(r.source.clone());
+        }
+        if preview.origins.verify(&paths).is_err() {
+            return Ok(stale());
+        }
+        if paths.is_empty() {
+            let response = ok(json!({"plan_id":id,"items":[],"completed":0}));
+            if self.files.results.len() >= 8 {
+                self.files.results.pop_front();
+            }
+            self.files
+                .results
+                .push_back((id.to_owned(), response.clone()));
+            return Ok(response);
+        }
+        match self.collect_into(preview, Intent::Agent(id.to_owned(), reply)) {
+            Ok(()) => Ok(Value::Null),
+            Err(e) => Ok(fail("conflict", e)),
+        }
+    }
+    unsafe fn plan(&mut self, scan: rules::Scan, manual: bool) -> Explain<()> {
+        let (preview, unmatched) = self.prepare_collection(scan, manual)?;
+        let planned = &preview.planned;
         if manual {
             if self.lab {
                 println!("PREVIEW candidates={} unmatched={unmatched}", planned.len());
@@ -556,18 +701,12 @@ impl Desk {
                     category: label.clone(),
                 })
                 .collect();
-            self.files.preview = Some(Preview {
-                storage,
-                layout: self.layout.clone(),
-                settings: self.settings.clone(),
-                planned,
-                origins,
-            });
+            self.files.preview = Some(preview);
             if let Some(editor) = &self.editor {
                 editor.tell(Reply::Collection(list, unmatched));
             }
         } else if !planned.is_empty() {
-            self.collect_into(storage, planned, origins, false)?;
+            self.collect_into(preview, Intent::Automatic)?;
         }
         Ok(())
     }
@@ -581,17 +720,17 @@ impl Desk {
         if wanted.is_empty() || wanted.len() != preview.planned.len() {
             return Err("请选择预览列表中的文件。".into());
         }
-        self.collect_into(preview.storage, preview.planned, preview.origins, true)?;
+        self.collect_into(preview, Intent::Collection)?;
         self.report("收纳已开始。");
         Ok(())
     }
-    unsafe fn collect_into(
-        &mut self,
-        storage: StorageRoot,
-        planned: Vec<(Request, String)>,
-        mut origins: Origins,
-        manual: bool,
-    ) -> Explain<()> {
+    unsafe fn collect_into(&mut self, preview: Preview, intent: Intent) -> Explain<()> {
+        let Preview {
+            storage,
+            planned,
+            mut origins,
+            ..
+        } = preview;
         let root = &storage.path;
         let mut layout = self.layout.clone();
         let mut added = None;
@@ -649,7 +788,7 @@ impl Desk {
             created.insert(dir.clone());
         }
         let requests: Vec<_> = planned.into_iter().map(|(r, _)| r).collect();
-        let conflict = if manual {
+        let conflict = if matches!(intent, Intent::Collection) {
             self.conflict(&requests)
         } else {
             Conflict::Skip
@@ -678,16 +817,8 @@ impl Desk {
         self.sync_catalog(true);
         self.refresh_editor();
         self.request_render();
-        self.files.send(Job::Execute(
-            requests,
-            conflict,
-            Some(origins),
-            if manual {
-                Intent::Collection
-            } else {
-                Intent::Automatic
-            },
-        ));
+        self.files
+            .send(Job::Execute(requests, conflict, Some(origins), intent));
         Ok(())
     }
     unsafe fn conflict(&self, requests: &[Request]) -> Conflict {
@@ -1097,6 +1228,17 @@ impl Desk {
         while let Ok(message) = self.files.rx.try_recv() {
             self.files.pending = self.files.pending.saturating_sub(1);
             match message {
+                Response::AgentScan(rules, reply, scan) => {
+                    let response = if *rules != self.settings.rules {
+                        fail("plan_stale", "Rules changed")
+                    } else {
+                        match scan.map_err(explain).and_then(|scan| self.agent_plan(scan)) {
+                            Ok(v) => ok(v),
+                            Err(e) => fail("operation_failed", e),
+                        }
+                    };
+                    let _ = reply.send(response);
+                }
                 Response::Scan(rules, mode, result) => {
                     if self.exit || (self.files.automatic_blocked && mode != Mode::Manual) {
                         continue;
@@ -1144,12 +1286,34 @@ impl Desk {
                 Response::Results(results, intent, returns) => {
                     let unresolved = (matches!(intent, Intent::Recover) && !results.is_empty())
                         || results.iter().any(|r| r.status == Status::Incomplete);
+                    let response = if let Intent::Agent(id, reply) = &intent {
+                        let completed = results.iter().filter(|r| r.status == Status::Done).count();
+                        let mut response = if completed == results.len() {
+                            ok(Value::Null)
+                        } else {
+                            fail(
+                                "partial",
+                                "Collection stopped. Inspect item results before retrying.",
+                            )
+                        };
+                        response["data"] = json!({"plan_id":id,"completed":completed,"items":results.iter().map(|r|json!({"source":r.source,"destination":r.target,"status":format!("{:?}",r.status),"message":r.message})).collect::<Vec<_>>()});
+                        Some((id.clone(), reply.clone(), response))
+                    } else {
+                        None
+                    };
                     let paint = self.completed(results, intent);
                     if unresolved {
                         self.pause_automatic("有未完成的文件操作，请在整理规则中核对最近结果。");
                     }
                     if let Err(e) = returns.and_then(|items| self.record_returns(items)) {
                         self.pause_automatic(&e.to_string());
+                    }
+                    if let Some((id, reply, response)) = response {
+                        if self.files.results.len() >= 8 {
+                            self.files.results.pop_front();
+                        }
+                        self.files.results.push_back((id, response.clone()));
+                        let _ = reply.send(response);
                     }
                     paint?;
                 }
@@ -1301,7 +1465,7 @@ impl Desk {
             }
             if self.layout.update_file(&r.source, None) {
                 save = true;
-                if matches!(intent, Intent::Collection) {
+                if matches!(intent, Intent::Collection | Intent::Agent(..)) {
                     if let Some(dir) = r.target.parent() {
                         self.finish_migration(dir);
                     }
@@ -1358,7 +1522,9 @@ impl Desk {
                 }
             }
         }
-        if !ok || matches!(intent, Intent::Collection | Intent::Undo | Intent::Recover) {
+        if !matches!(intent, Intent::Agent(..))
+            && (!ok || matches!(intent, Intent::Collection | Intent::Undo | Intent::Recover))
+        {
             let label = match intent {
                 Intent::Recover => "存在未完成的操作",
                 Intent::Undo => "撤销",

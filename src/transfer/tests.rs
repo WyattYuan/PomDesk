@@ -594,3 +594,26 @@ fn interrupted_return_recovers_the_published_name_after_conflict_resolution() {
     assert!(recover(&f.log).is_empty());
     assert!(pending_returns(&f.log, &f.from).unwrap().is_empty());
 }
+
+#[test]
+fn agent_stops_on_a_late_conflict_without_overwriting_or_starting_the_next_move() {
+    let f = Fixture::new();
+    let requests =
+        ["first.txt", "second.txt", "third.txt"].map(|name| f.request(name, Action::Move));
+    let files = requests
+        .iter()
+        .map(|r| r.source.clone())
+        .collect::<Vec<_>>();
+    for file in &files {
+        fs::write(file, b"input").unwrap();
+    }
+    let mut ids = Origins::capture(&files).unwrap();
+    ids.pin_directory(&f.to).unwrap();
+    fs::write(f.to.join("second.txt"), b"existing").unwrap();
+    let results = execute_plan(&f.log, &requests, &ACTIVE, &ids);
+    assert_eq!(results[0].status, Status::Done);
+    assert_eq!(results[1].status, Status::Skipped);
+    assert_eq!(results[2].status, Status::Cancelled);
+    assert_eq!(fs::read(f.to.join("second.txt")).unwrap(), b"existing");
+    assert!(files[1].exists() && files[2].exists());
+}

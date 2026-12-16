@@ -14,7 +14,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 if ($EditorLab -and $Package) { throw 'The snapshots editor is for testing only.' }
 if ($LegacyBridge -and !$Package) { throw '-LegacyBridge requires -Package.' }
 if (!$OutputDirectory) {
-    $OutputDirectory = Join-Path $PSScriptRoot ($EditorLab ? 'release/qa-v1' : 'release/v1.0.9')
+    $OutputDirectory = Join-Path $PSScriptRoot ($EditorLab ? 'release/qa-v1' : 'release/v1.0.10')
 }
 
 function Invoke-ProjectCargo {
@@ -41,7 +41,7 @@ function New-PomDeskPackage([string]$Directory, [string]$Version, [string[]]$Pat
         if ([IO.FileInfo]::new($staged).Length -gt 64MB) { throw 'Package exceeds updater size limit.' }
         $archive = [IO.Compression.ZipFile]::OpenRead($staged)
         try {
-            if ($archive.Entries.Count -ne 4) { throw 'Unexpected package contents' }
+            if ($archive.Entries.Count -ne $Paths.Count) { throw 'Unexpected package contents' }
             foreach ($path in $Paths) {
                 $name = [IO.Path]::GetFileName($path)
                 $entry = $archive.GetEntry($name)
@@ -61,7 +61,7 @@ function New-PomDeskPackage([string]$Directory, [string]$Version, [string[]]$Pat
     } finally {
         if ([IO.File]::Exists($staged)) { [IO.File]::Delete($staged) }
     }
-    $files = @($Paths[0], $Paths[1], $zip)
+    $files = @($Paths | Where-Object { $_.EndsWith('.exe') }) + $zip
     $files | ForEach-Object {
         '{0}  {1}' -f (Get-FileHash -LiteralPath $_).Hash, [IO.Path]::GetFileName($_)
     } | Set-Content -Encoding ascii -LiteralPath (Join-Path $Directory 'SHA256SUMS.txt')
@@ -111,15 +111,16 @@ try {
     }
     $editorFlags = if ($EditorLab) { @('--features', 'snapshots') } else { @() }
     Invoke-ProjectCargo build --manifest-path $editorManifest --release @flags @editorFlags
-    $targets = @('--bin', 'PomDesk')
+    $targets = @('--bin', 'PomDesk', '--bin', 'pomdesk-cli')
     if ($WithDriver) { $targets += @('--example', 'send_drop') }
     Invoke-ProjectCargo build --release @flags @targets
     $output = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
     $exe = Join-Path $output 'PomDesk.exe'
     $editor = Join-Path $output 'pomdesk-settings.exe'
+    $cli = Join-Path $output 'pomdesk-cli.exe'
     # Never replace just the editor when the live desktop host is locked.
     # Identical executables may be verified and packaged in place.
-    $pending = foreach ($destination in $exe, $editor) {
+    $pending = foreach ($destination in $exe, $editor, $cli) {
         $binary = Join-Path $env:CARGO_TARGET_DIR ('release/' + [IO.Path]::GetFileName($destination))
         if (Test-Path -LiteralPath $destination) {
             if ((Get-FileHash -LiteralPath $binary).Hash -eq (Get-FileHash -LiteralPath $destination).Hash) { continue }
@@ -133,6 +134,9 @@ try {
     }
     $version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Unexpected executable version' }
+    $cliInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($cli)
+    if ($cliInfo.ProductName -cne 'PomDesk' -or $cliInfo.OriginalFilename -cne 'pomdesk-cli.exe' -or
+        $cliInfo.ProductVersion -cne $version) { throw 'Unexpected CLI identity or version' }
     $notice = Join-Path $output 'NOTICE.txt'
     $license = Join-Path $output 'LICENSE'
     $projectNotice = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'NOTICE'))
@@ -143,18 +147,18 @@ try {
     [IO.File]::WriteAllText($notice, $combined)
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination $license -Force
     if ($Package) {
-        New-PomDeskPackage $output $version @($exe, $editor, $notice, $license)
+        New-PomDeskPackage $output $version @($exe, $editor, $cli, $notice, $license)
         if ($LegacyBridge) {
             # Earlier updaters require this exact four-entry layout and ZIP name.
             $bridge = (New-Item -ItemType Directory -Force -Path (Join-Path $output 'legacy-bridge')).FullName
             $notes = Join-Path $bridge '试用说明.txt'
             $bridgeNotice = Join-Path $bridge 'NOTICE.txt'
-            [IO.File]::WriteAllText($notes, "PomDesk $version 旧版升级包。许可和第三方声明见 NOTICE.txt。`r`n")
+            [IO.File]::WriteAllText($notes, "PomDesk $version 旧版升级包。此包不含命令行工具，请从同版本完整版获取 pomdesk-cli.exe。许可和第三方声明见 NOTICE.txt。`r`n")
             [IO.File]::WriteAllText($bridgeNotice, $combined.TrimEnd() + "`r`n`r`n" + [IO.File]::ReadAllText($license))
             New-PomDeskPackage $bridge $version @($exe, $editor, $notes, $bridgeNotice)
         }
     } else {
-        Get-FileHash -LiteralPath $exe, $editor
+        Get-FileHash -LiteralPath $exe, $editor, $cli
     }
 } finally {
     foreach ($key in $original.Keys) {

@@ -1,8 +1,8 @@
 #Requires -Version 7.0
 [CmdletBinding()]
 param(
-    [string]$BinDir=(Join-Path $PSScriptRoot '../release/v1.0.9'),
-    [string]$OutDir=(Join-Path $PSScriptRoot '../evidence/v1.0.9/boxes')
+    [string]$BinDir=(Join-Path $PSScriptRoot '../release/v1.0.10'),
+    [string]$OutDir=(Join-Path $PSScriptRoot '../evidence/v1.0.10/boxes')
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/..").Path

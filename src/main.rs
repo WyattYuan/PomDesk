@@ -1,4 +1,6 @@
 #![windows_subsystem = "windows"]
+mod agent_api;
+mod agent_pipe;
 mod app;
 mod assets;
 mod canvas;

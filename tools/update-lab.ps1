@@ -5,7 +5,9 @@ $repo = [IO.Path]::GetFullPath("$PSScriptRoot\..")
 $lab = "$repo\target\update-lab"
 $run = [IO.Directory]::CreateDirectory("$lab\$([guid]::NewGuid().ToString('N'))").FullName
 $common = @('PomDesk.exe', 'pomdesk-settings.exe', 'NOTICE.txt')
-$files = $common + 'LICENSE'
+$cli = 'pomdesk-cli.exe'
+$licensed = $common + 'LICENSE'
+$files = $licensed + $cli
 $legacy = $common + '试用说明.txt'
 $zipName = 'PomDesk-v2.0.0-win-x64.zip'
 $build = "$lab\fixture"
@@ -50,6 +52,11 @@ fn main() -> Result<(), String> {
         }
         Some("reject") => {
             let Err(error) = updates::inspect(Path::new(&args[2])) else { panic!("accepted") };
+            assert!(error.contains(&args[3]), "{error}");
+        }
+        Some("reject-install") => {
+            let package = updates::inspect(Path::new(&args[2]))?;
+            let error = package.install(&config).unwrap_err();
             assert!(error.contains(&args[3]), "{error}");
         }
         Some("install") => {
@@ -121,6 +128,13 @@ if ([Diagnostics.FileVersionInfo]::GetVersionInfo("$next\PomDesk.exe").ProductVe
     throw 'Missing PE version in fixture'
 }
 foreach ($dir in $old,$next) {
+    $version = if ($dir -eq $old) { '1.0.0' } else { '2.0.0' }
+    $rc = [IO.File]::ReadAllText("$build\version.rc").Replace('2.0.0', $version).Replace(
+        'VALUE "ProductName"', "VALUE `"OriginalFilename`", `"$cli\0`"`n   VALUE `"ProductName`"")
+    [IO.File]::WriteAllText("$build\cli.rc", $rc)
+    llvm-rc.exe /fo "$dir\cli.res" "$build\cli.rc"
+    cargo rustc @flags -- -C "link-arg=$dir\cli.res"
+    [IO.File]::Copy("$target\debug\fixture.exe", "$dir\$cli")
     [IO.File]::Copy("$dir\PomDesk.exe", "$dir\pomdesk-settings.exe")
     foreach ($file in 'LICENSE','试用说明.txt','NOTICE.txt') { [IO.File]::WriteAllText("$dir\$file", $dir) }
 }
@@ -135,7 +149,8 @@ function New-TestPackage([string]$Dir, [string]$Notice = 'NOTICE.txt', [string[]
             [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, "$next\$file", $entry)
         }
     } finally { $archive.Dispose() }
-    "$next\PomDesk.exe","$next\pomdesk-settings.exe",$zip | ForEach-Object {
+    $binaries = @($Members | Where-Object { $_.EndsWith('.exe') } | ForEach-Object { "$next\$_" })
+    ($binaries + $zip) | ForEach-Object {
         '{0}  {1}' -f (Get-FileHash -LiteralPath $_).Hash, [IO.Path]::GetFileName($_)
     } | Set-Content -LiteralPath "$Dir\SHA256SUMS.txt" -Encoding ascii
 }
@@ -149,7 +164,8 @@ function Assert-SameFiles([string]$From, [string]$To, [string[]]$Members) {
 }
 
 New-TestPackage $release
-New-TestPackage "$run\legacy" -Members $legacy
+New-TestPackage "$run\bridge" -Members $legacy
+New-TestPackage "$run\licensed" -Members $licensed
 & "$old\PomDesk.exe" offline
 New-TestPackage "$run\missing" -Members $common
 & "$old\PomDesk.exe" reject "$run\missing\$zipName" '文件数量错误'
@@ -167,15 +183,38 @@ New-TestPackage "$run\invalid" '../NOTICE.txt'
 New-TestPackage "$run\switch"
 [IO.File]::WriteAllText("$next\NOTICE.txt", $next)
 [void][IO.Directory]::CreateDirectory("$old\config")
+foreach ($package in 'bridge','licensed') {
+    & "$old\PomDesk.exe" reject-install "$run\$package\$zipName" '完整更新包'
+}
+New-TestPackage "$run\bad-doc" -Members ($legacy + $cli)
+& "$old\PomDesk.exe" reject "$run\bad-doc\$zipName" 'LICENSE'
+New-TestPackage "$run\bad-cli"
+$sums = "$run\bad-cli\SHA256SUMS.txt"
+[IO.File]::WriteAllLines($sums, [string[]]([IO.File]::ReadAllLines($sums) -notlike "*  $cli"))
+& "$old\PomDesk.exe" reject "$run\bad-cli\$zipName" 'pomdesk-cli.exe 的 SHA-256'
+[IO.File]::Copy("$next\$cli", "$run\saved.exe")
+[IO.File]::Copy("$old\$cli", "$next\$cli", $true)
+New-TestPackage "$run\wrong-version"
+[IO.File]::Move("$run\saved.exe", "$next\$cli", $true)
+& "$old\PomDesk.exe" reject-install "$run\wrong-version\$zipName" '命令行工具'
+[IO.File]::Move("$old\$cli", "$run\saved.exe")
+[IO.File]::WriteAllText("$old\$cli", 'personal')
+& "$old\PomDesk.exe" reject-install "$release\$zipName" '命令行工具'
+if ([IO.File]::ReadAllText("$old\$cli") -ne 'personal') { throw 'Unrelated CLI overwritten' }
+[IO.File]::Move("$run\saved.exe", "$old\$cli", $true)
+Write-Output 'PASS CLI downgrade, invalid document, missing CLI checksum, CLI version mismatch, unrelated CLI collision'
 & "$old\PomDesk.exe" install "$run\switch\$zipName" $release
 Write-Output 'PASS offline, invalid source, missing/extra/duplicate entries, path traversal, bad checksum, Internet zone, post-confirmation substitution'
 
-foreach ($case in 'success','legacy','migration','crash','locked','hang') {
-    $migrate = $case -in 'migration','locked','crash'
-    $before = if ($migrate -or $case -eq 'legacy') { $legacy } else { $files }
+foreach ($case in 'success','legacy','migration','from-license','crash','locked','locked-cli','hang') {
+    $before = switch ($case) {
+        { $_ -in 'migration','legacy','locked','crash' } { $legacy }
+        'from-license' { $licensed }
+        default { $files }
+    }
     $after = if ($case -eq 'legacy') { $legacy } else { $files }
-    $source = if ($case -eq 'legacy') { "$run\legacy" } else { $release }
-    $success = $case -in 'success','legacy','migration'
+    $source = if ($case -eq 'legacy') { "$run\bridge" } else { $release }
+    $success = $case -in 'success','legacy','migration','from-license'
     $app = "$run\$case"
     $config = [IO.Directory]::CreateDirectory("$app\config").FullName
     foreach ($file in $before) { [IO.File]::Copy("$old\$file", "$app\$file") }
@@ -183,7 +222,10 @@ foreach ($case in 'success','legacy','migration','crash','locked','hang') {
     [IO.File]::WriteAllText("$config\layout.json", 'original')
     [IO.File]::WriteAllText("$config\settings.json", 'previous')
     [IO.File]::WriteAllText("$app\$case", 'yes')
-    $lock = if ($case -eq 'locked') { [IO.File]::OpenRead("$app\NOTICE.txt") }
+    $lock = switch ($case) {
+        'locked' { [IO.File]::OpenRead("$app\NOTICE.txt") }
+        'locked-cli' { [IO.File]::OpenRead("$app\$cli") }
+    }
     try {
         & "$app\PomDesk.exe" install "$source\$zipName"
         $backup = (Get-ChildItem -LiteralPath "$config\updates" -Directory).FullName
@@ -196,13 +238,15 @@ foreach ($case in 'success','legacy','migration','crash','locked','hang') {
     } finally { if ($lock) { $lock.Dispose() } }
     Assert-SameFiles $old $backup $before
     if ([IO.File]::ReadAllText("$app\personal.txt") -ne 'keep') { throw 'Personal file changed' }
-    if ($migrate) { Assert-SameFiles $old $app '试用说明.txt' }
+    if ('试用说明.txt' -in $before -and '试用说明.txt' -notin $after) { Assert-SameFiles $old $app '试用说明.txt' }
     if ($success) {
         Assert-SameFiles $next $app $after
         if ($state -notlike '已更新*' -or [IO.File]::ReadAllText("$config\layout.json") -ne 'new') { throw $state }
     } else {
         Assert-SameFiles $old $app $before
-        if ($migrate -and [IO.File]::Exists("$app\LICENSE")) { throw 'Unexpected LICENSE after rollback' }
+        foreach ($file in $after) {
+            if ($file -notin $before -and [IO.File]::Exists("$app\$file")) { throw "Unexpected $file after rollback" }
+        }
         if ($state -notlike '已回滚*' -or [IO.File]::ReadAllText("$config\layout.json") -ne 'original' -or
             [IO.File]::ReadAllText("$config\settings.json") -ne 'previous' -or [IO.File]::Exists("$config\layout.bak") -or
             [IO.File]::Exists("$config\config.pending")) {

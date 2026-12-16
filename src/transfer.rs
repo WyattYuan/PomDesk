@@ -251,7 +251,7 @@ pub fn execute(
     conflict: Conflict,
     cancel: &AtomicBool,
 ) -> Vec<Outcome> {
-    execute_batch(journal, requests, conflict, cancel, None)
+    execute_batch(journal, requests, conflict, cancel, None, false)
 }
 
 pub fn execute_checked(
@@ -261,7 +261,23 @@ pub fn execute_checked(
     cancel: &AtomicBool,
     origins: &Origins,
 ) -> Vec<Outcome> {
-    execute_batch(journal, requests, conflict, cancel, Some(origins))
+    execute_batch(journal, requests, conflict, cancel, Some(origins), false)
+}
+
+pub fn execute_plan(
+    journal: &Path,
+    requests: &[Request],
+    cancel: &AtomicBool,
+    origins: &Origins,
+) -> Vec<Outcome> {
+    execute_batch(
+        journal,
+        requests,
+        Conflict::Skip,
+        cancel,
+        Some(origins),
+        true,
+    )
 }
 
 fn execute_batch(
@@ -270,6 +286,7 @@ fn execute_batch(
     conflict: Conflict,
     cancel: &AtomicBool,
     origins: Option<&Origins>,
+    stop_on_error: bool,
 ) -> Vec<Outcome> {
     if requests.is_empty() {
         return Vec::new();
@@ -300,7 +317,8 @@ fn execute_batch(
                     Err(e) => out.report(Status::Failed, format!("无法写入传输记录，{e}")),
                 }
             }
-            cancelled |= out.status == Status::Cancelled;
+            cancelled |=
+                out.status == Status::Cancelled || (stop_on_error && out.status != Status::Done);
             out
         })
         .collect()

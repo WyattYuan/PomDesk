@@ -1,0 +1,4 @@
+interface:
+  display_name: "PomDesk"
+  short_description: "Manage Windows desktop boxes and files using PomDesk CLI"
+  default_prompt: "Use $pomdesk to check the desktop and organize it with PomDesk."

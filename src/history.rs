@@ -197,13 +197,33 @@ fn day(stamp: u64) -> io::Result<u64> {
 }
 
 fn record(folder: &Path, kind: Kind, bytes: &[u8]) -> io::Result<()> {
+    publish_record(folder, kind, bytes).map(drop)
+}
+
+pub fn agent_backup(
+    dir: &Path,
+    layout: &Layout,
+    settings: &Settings,
+    manual: bool,
+) -> io::Result<String> {
+    let (folder, kind) = if manual {
+        (directory(dir, settings), Kind::Manual)
+    } else {
+        (dir.join("history"), Kind::Checkpoint)
+    };
+    let path = publish_record(&folder, kind, &encode(layout, settings)?)?;
+    let stamp = fs::metadata(&path)?.last_write_time();
+    Ok(Entry { path, kind, stamp }.id())
+}
+
+fn publish_record(folder: &Path, kind: Kind, bytes: &[u8]) -> io::Result<PathBuf> {
     fs::create_dir_all(folder)?;
     let mut serial = now();
     loop {
         let path = folder.join(format!("{}{serial:020}.json", kind.prefix()));
         match store::publish(&path, bytes) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => serial += 1,
-            result => return result,
+            result => return result.map(|_| path),
         }
     }
 }

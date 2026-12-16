@@ -46,6 +46,7 @@ const T_DROP: usize = 13;
 const T_FULLSCREEN: usize = 14;
 const T_MIDNIGHT: usize = 15;
 const T_FLASH: usize = 16;
+mod agent;
 mod commands;
 mod flow;
 mod gesture;
@@ -74,6 +75,7 @@ pub struct Desk {
     pending_edit: HashMap<u64, PathBuf>,
     cut: Vec<PathBuf>,
     notes: crate::notes::Notes,
+    agent: agent::State,
     files: flow::Transfers,
     notice: Option<String>,
     pictures: wallpaper::Pictures,
@@ -129,6 +131,7 @@ pub struct Desk {
 }
 #[derive(Clone)]
 struct Undo {
+    rules: Option<(crate::preferences::Rules, crate::preferences::Rules)>,
     layout: Layout,
     removed: Vec<(u64, crate::settings::Overrides)>,
     fonts: Vec<(u64, crate::preferences::FontOverrides)>,
@@ -195,6 +198,7 @@ impl Desk {
             pending_edit: Default::default(),
             cut: Vec::new(),
             notes: Default::default(),
+            agent: Default::default(),
             files,
             notice,
             pictures: Default::default(),
@@ -437,6 +441,7 @@ impl Desk {
             self.navigation.retain(&self.layout);
             self.refresh_editor();
             self.undo.push(Undo {
+                rules: None,
                 layout: old,
                 removed,
                 fonts,
@@ -648,6 +653,7 @@ impl Desk {
                 // Raw input still needs the normal DefWindowProc cleanup.
                 return Ok(false);
             }
+            host::AGENT => self.agent_dispatch(),
             host::QUIT | WM_CLOSE => self.exit = true,
             host::TRAY => match msg.lParam.0 as u32 {
                 WM_LBUTTONUP => self.edit_settings(None)?,
@@ -801,6 +807,10 @@ impl Desk {
             }
         }
         self.start_desktop(command)?;
+        match crate::agent_pipe::listen(self.hub.0 as isize, host::AGENT) {
+            Ok(rx) => self.agent.incoming = Some(rx),
+            Err(e) => eprintln!("CLI unavailable: {e}"),
+        }
         if !self.lab {
             let _ = windows::Win32::System::DataExchange::AddClipboardFormatListener(self.hub);
             if let Some(message) = self.notice.take() {

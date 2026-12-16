@@ -33,6 +33,8 @@ pub struct Scan {
     pub matches: Vec<(PathBuf, String)>,
     pub identities: HashMap<PathBuf, Identity>,
     pub unmatched: usize,
+    pub skipped: Vec<(PathBuf, &'static str)>,
+    pub matched_rules: HashMap<PathBuf, String>,
     pub retry: bool,
 }
 
@@ -231,6 +233,8 @@ impl Watch {
             matches: Vec::new(),
             identities: HashMap::new(),
             unmatched: 0,
+            skipped: Vec::new(),
+            matched_rules: HashMap::new(),
             retry: false,
         };
         let mut next = Observations::new();
@@ -268,6 +272,9 @@ impl Watch {
             let (id, metadata) = match attributes(&path) {
                 Ok(data) => data,
                 Err(error) => {
+                    if mode == Mode::Manual {
+                        result.skipped.push((path.clone(), "unavailable"));
+                    }
                     if busy(&error) && matches!(mode, Mode::Startup | Mode::Changes) {
                         result.retry = true;
                     }
@@ -286,6 +293,9 @@ impl Watch {
                 != 0
                 || (!rules.hidden && attrs & FILE_ATTRIBUTE_HIDDEN.0 != 0)
             {
+                if mode == Mode::Manual {
+                    result.skipped.push((path, "filtered"));
+                }
                 continue;
             }
             // NTFS hard links share an identity. Match an existing name before
@@ -312,6 +322,9 @@ impl Watch {
                     },
                 };
                 if !metadata.is_dir() && (temporary(&name) || downloads.contains(&name)) {
+                    if mode == Mode::Manual {
+                        result.skipped.push((path.clone(), "download_or_temporary"));
+                    }
                     if eligible
                         && mode != Mode::Manual
                         && rules.entries.iter().any(|r| r.enabled && r.automatic)
@@ -368,8 +381,16 @@ impl Scan {
                     && crate::recent::resolve(path).is_some_and(|p| p.is_dir()));
             let Some(rule) = rules.matching(name, folder) else {
                 self.unmatched += 1;
+                if mode == Mode::Manual {
+                    self.skipped
+                        .push((path.to_path_buf(), "excluded_or_unmatched"));
+                }
                 return State::Seen;
             };
+            if mode == Mode::Manual {
+                self.matched_rules
+                    .insert(path.to_path_buf(), rule.name.clone());
+            }
             if mode != Mode::Manual && !rule.automatic {
                 return State::Seen;
             }

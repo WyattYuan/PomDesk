@@ -38,6 +38,7 @@ pub const DIR_CHANGED: u32 = WM_APP + 12;
 pub const SETTINGS: u32 = WM_APP + 15;
 pub const JOB: u32 = WM_APP + 17;
 pub const UPGRADE: u32 = WM_APP + 19;
+pub const AGENT: u32 = WM_APP + 20;
 pub const FILES: u32 = WM_APP + 16;
 pub const BARRIER: u32 = WM_APP + 13;
 pub const DESKTOP_COMMAND: u32 = WM_APP + 14;
@@ -583,7 +584,7 @@ unsafe extern "system" fn procedure(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
         if let Some(result) = crate::file_menu::forward(m, w, l) {
             return result;
         }
-        if (REBIND..=UPGRADE).contains(&m) {
+        if (REBIND..=AGENT).contains(&m) {
             DEFERRED.with(|queue| {
                 let mut q = queue.borrow_mut();
                 if !q

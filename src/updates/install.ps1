@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $common = @('pomdesk-settings.exe', 'NOTICE.txt', 'PomDesk.exe')
+$cli = 'pomdesk-cli.exe'
 $documents = @('LICENSE', '试用说明.txt')
 $configs = @('layout.json', 'layout.bak', 'settings.json', 'config.pending')
 
@@ -39,6 +40,14 @@ function Assert-Executable([IO.Stream]$Stream) {
     } finally { $reader.Dispose() }
 }
 
+function Assert-Cli([string]$Path, [string]$Version) {
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+    if ($info.ProductName -cne 'PomDesk' -or $info.OriginalFilename -cne $cli -or
+        $info.ProductVersion -cne $Version) {
+        throw "$Path 不是与主程序版本匹配的 PomDesk 命令行工具。"
+    }
+}
+
 function Read-Package([string]$Path, [string]$Stage) {
     Assert-LocalPath $Path
     $name = [IO.Path]::GetFileName($Path)
@@ -70,9 +79,12 @@ function Read-Package([string]$Path, [string]$Stage) {
         if ($Stage -and $env:POMDESK_PIN -ne $hash) { throw '确认后更新包发生变化。' }
         $stream.Position = 0
         $archive = [IO.Compression.ZipArchive]::new($stream)
-        if ($archive.Entries.Count -ne ($common.Count + 1)) { throw '更新包文件数量错误。' }
-        $document = if ($archive.GetEntry('LICENSE')) { 'LICENSE' } else { '试用说明.txt' }
-        $files = @($document) + $common
+        $files = switch ($archive.Entries.Count) {
+            5 { 'LICENSE', $cli }
+            4 { if ($archive.GetEntry('LICENSE')) { 'LICENSE' } else { '试用说明.txt' } }
+            default { throw '更新包文件数量错误。' }
+        }
+        $files = @($files) + $common
         foreach ($file in $files) {
             $entry = $archive.GetEntry($file)
             if (!$entry -or $entry.FullName -cne $file -or $entry.Length -le 0 -or $entry.Length -gt 64MB -or
@@ -110,6 +122,7 @@ function Read-Package([string]$Path, [string]$Stage) {
         if ($info.ProductName -cne 'PomDesk' -or $info.ProductVersion -cne $version) {
             throw '主程序版本与更新包不符。'
         }
+        if ($cli -in $files) { Assert-Cli "$Stage\$cli" $version }
     }
     $result = @{ version = $version; sha256 = $hash }
     if ($Stage) { $result.files = $files }
@@ -141,6 +154,14 @@ function Install-Package {
     $stage = [IO.Directory]::CreateDirectory("$app\.pomdesk-new-$id").FullName
     try {
         $package = Read-Package $env:POMDESK_ZIP $stage
+        $hasCli = [IO.File]::Exists("$app\$cli")
+        if ($hasCli) {
+            if ($cli -notin $package.files) { throw '此安装已包含命令行工具，请选择含 pomdesk-cli.exe 的完整更新包。' }
+            Assert-LocalPath "$app\$cli"
+            Assert-Cli "$app\$cli" $env:POMDESK_CURRENT
+        } elseif ($cli -in $package.files -and [IO.Directory]::Exists("$app\$cli")) {
+            throw "$cli 已被同名目录占用。"
+        }
         $updates = [IO.Directory]::CreateDirectory("$config\updates").FullName
         Assert-LocalPath $updates
         $backup = [IO.Directory]::CreateDirectory("$updates\$id").FullName
@@ -149,6 +170,7 @@ function Install-Package {
         $installedDocs = @($documents | Where-Object { [IO.File]::Exists("$app\$_") })
         if (!$installedDocs.Count) { throw '当前安装缺少许可文件或试用说明。' }
         $installed = $installedDocs + $common
+        if ($hasCli) { $installed += $cli }
         foreach ($file in $installed) {
             Assert-LocalPath "$app\$file"
             [IO.File]::Copy("$app\$file", "$backup\$file")
@@ -215,7 +237,7 @@ function Install-Package {
         throw
     } finally {
         $ready.Dispose()
-        foreach ($file in ($common + $documents)) { [IO.File]::Delete("$stage\$file") }
+        foreach ($file in ($common + $documents + $cli)) { [IO.File]::Delete("$stage\$file") }
         [IO.Directory]::Delete($stage)
     }
 }

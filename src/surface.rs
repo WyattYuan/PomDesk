@@ -1,4 +1,5 @@
 use crate::geometry::{scale, Point, Screen, R};
+use std::collections::BTreeMap;
 use windows::{
     core::{w, Error, Interface, HRESULT},
     Win32::{
@@ -96,19 +97,23 @@ struct Icon {
     pos: Point,
 }
 
-unsafe fn visible_icons(
-    view: &IFolderView2,
-    grid: Grid,
-    screens: &[Screen],
-) -> Result<Vec<Icon>, String> {
+impl Item {
+    // Explorer may reorder its indices. Keep the full Shell identity, including virtual icons.
+    fn key(&self) -> &[u8] {
+        unsafe {
+            let len = ILGetSize(Some(self.0)) as usize;
+            std::slice::from_raw_parts(self.0.cast(), len)
+        }
+    }
+}
+
+unsafe fn read_icons(view: &IFolderView2, grid: Grid) -> Result<Vec<Icon>, String> {
     let mut icons = Vec::new();
     for index in 0..grid.count {
         let item = Item(view.Item(index).map_err(shell_error)?);
         let point = view.GetItemPosition(item.0).map_err(shell_error)?;
         let pos = Point::new(point.x + grid.origin.x, point.y + grid.origin.y);
-        if screens.iter().any(|screen| screen.full.has(pos)) {
-            icons.push(Icon { item, pos });
-        }
+        icons.push(Icon { item, pos });
     }
     icons.sort_by_key(|icon| (icon.pos.x, icon.pos.y));
     Ok(icons)
@@ -174,17 +179,101 @@ fn arrange_positions(
 }
 
 pub unsafe fn arrange(occupied: &[R], screens: &[Screen]) -> Result<String, String> {
+    arrange_reversible(occupied, screens).map(|(message, _)| message)
+}
+
+pub struct UndoPositions {
+    screens: Vec<Screen>,
+    grid: Grid,
+    positions: BTreeMap<Vec<u8>, (Point, Point)>,
+}
+
+impl UndoPositions {
+    fn original_positions<'a>(
+        &self,
+        current: impl Iterator<Item = (&'a [u8], Point)>,
+    ) -> Result<Vec<Point>, String> {
+        let mut remaining = self
+            .positions
+            .iter()
+            .map(|(k, v)| (k.as_slice(), *v))
+            .collect::<BTreeMap<_, _>>();
+        let mut targets = Vec::new();
+        for (key, pos) in current {
+            match remaining.remove(key) {
+                Some((original, applied)) if pos == applied => targets.push(original),
+                _ => return Err("桌面图标或位置已变化，未撤销排列。".into()),
+            }
+        }
+        if !remaining.is_empty() {
+            return Err("桌面图标已减少，未撤销排列。".into());
+        }
+        Ok(targets)
+    }
+
+    pub unsafe fn restore(&self, screens: &[Screen]) -> Result<String, String> {
+        let (view, list) = desktop().map_err(shell_error)?;
+        if screens != self.screens || inspect(&view, list)? != self.grid {
+            return Err("屏幕、桌面网格或图标数量已变化，未撤销排列。".into());
+        }
+        let icons = read_icons(&view, self.grid)?;
+        let targets =
+            self.original_positions(icons.iter().map(|icon| (icon.item.key(), icon.pos)))?;
+        let count = apply_positions(&view, list, self.grid, &icons, &targets)?;
+        Ok(format!("已恢复 {count} 个桌面图标的位置。"))
+    }
+}
+
+pub unsafe fn arrange_reversible(
+    occupied: &[R],
+    screens: &[Screen],
+) -> Result<(String, Option<UndoPositions>), String> {
     let (view, list) = desktop().map_err(shell_error)?;
     let grid = inspect(&view, list)?;
-    let icons = visible_icons(&view, grid, screens)?;
-    if icons.is_empty() {
-        return Ok("当前没有可排列的桌面图标。".into());
+    let mut icons = read_icons(&view, grid)?;
+    // Include off-screen icons in the undo guard, but never move them.
+    let hidden = |icon: &Icon| !screens.iter().any(|screen| screen.full.has(icon.pos));
+    icons.sort_by_key(hidden);
+    let positions = icons
+        .iter()
+        .take_while(|icon| !hidden(icon))
+        .map(|icon| icon.pos)
+        .collect::<Vec<_>>();
+    if positions.is_empty() {
+        return Ok(("当前没有可排列的桌面图标。".into(), None));
     }
-    let positions = icons.iter().map(|icon| icon.pos).collect::<Vec<_>>();
-    let targets = arrange_positions(grid, screens, occupied, &positions)?;
+    let mut targets = arrange_positions(grid, screens, occupied, &positions)?;
+    targets.extend(icons[positions.len()..].iter().map(|icon| icon.pos));
+    let positions = icons
+        .iter()
+        .zip(&targets)
+        .map(|(icon, &target)| (icon.item.key().to_vec(), (icon.pos, target)))
+        .collect::<BTreeMap<_, _>>();
+    if positions.len() != icons.len() {
+        return Err("无法区分桌面图标，未调整位置。".into());
+    }
+    let count = apply_positions(&view, list, grid, &icons, &targets)?;
+    if count == 0 {
+        return Ok(("桌面图标已对齐并避开盒子。".into(), None));
+    }
+    let undo = UndoPositions {
+        screens: screens.to_vec(),
+        grid,
+        positions,
+    };
+    Ok((format!("已调整 {count} 个桌面图标的位置。"), Some(undo)))
+}
+
+unsafe fn apply_positions(
+    view: &IFolderView2,
+    list: HWND,
+    grid: Grid,
+    icons: &[Icon],
+    targets: &[Point],
+) -> Result<usize, String> {
     let mut items = Vec::new();
     let mut points = Vec::new();
-    for (icon, target) in icons.iter().zip(targets) {
+    for (icon, &target) in icons.iter().zip(targets) {
         if icon.pos != target {
             items.push(icon.item.0.cast_const());
             points.push(POINT {
@@ -194,9 +283,9 @@ pub unsafe fn arrange(occupied: &[R], screens: &[Screen]) -> Result<String, Stri
         }
     }
     if items.is_empty() {
-        return Ok("桌面图标已对齐并避开盒子。".into());
+        return Ok(0);
     }
-    if grid != inspect(&view, list)?
+    if grid != inspect(view, list)?
         || !icons.iter().all(|icon| {
             view.GetItemPosition(icon.item.0).is_ok_and(|p| {
                 p.x + grid.origin.x == icon.pos.x && p.y + grid.origin.y == icon.pos.y
@@ -226,7 +315,7 @@ pub unsafe fn arrange(occupied: &[R], screens: &[Screen]) -> Result<String, Stri
             items.len()
         ));
     }
-    Ok(format!("已调整 {confirmed} 个桌面图标的位置。"))
+    Ok(confirmed)
 }
 
 #[cfg(test)]
@@ -250,6 +339,22 @@ mod tests {
             full: area,
             dpi: 192,
         }
+    }
+
+    #[test]
+    fn undo_matches_shell_identity_and_rejects_changes_even_at_equal_count() {
+        let a = Point::new(10, 20);
+        let b = Point::new(30, 40);
+        let undo = UndoPositions {
+            grid: grid(),
+            screens: vec![],
+            positions: BTreeMap::from([(vec![1], (a, b)), (vec![2], (b, b))]),
+        };
+        let undo_for = |items: [(&[u8], Point); 2]| undo.original_positions(items.into_iter());
+        assert_eq!(undo_for([(&[2], b), (&[1], b)]).unwrap(), [b, a]);
+        assert!(undo_for([(&[1], b), (&[3], b)]).is_err());
+        assert!(undo_for([(&[1], b), (&[2], a)]).is_err());
+        assert!(undo_for([(&[1], b), (&[1], b)]).is_err());
     }
 
     #[test]

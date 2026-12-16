@@ -6,12 +6,12 @@ Use PowerShell 7 on Windows, the x64 MSVC build tools, Windows SDK and Rust via 
 ./build.ps1 -Check -WithDriver -Package
 ```
 
-This checks formatting, runs tests and Clippy for both Rust projects, and writes `PomDesk-v1.0.9-win-x64.zip` and `SHA256SUMS.txt` to `release/v1.0.9/`. The ZIP excludes the drag-and-drop test driver. Add `-Offline` if dependencies are cached. Add `-LegacyBridge` to also build a ZIP in `legacy-bridge/` for older updaters that require the previous file list.
+This checks formatting, runs tests and Clippy for both Rust projects, and writes `PomDesk-v1.0.10-win-x64.zip` and `SHA256SUMS.txt` to `release/v1.0.10/`. The ZIP excludes the drag-and-drop test driver. Add `-Offline` if dependencies are cached. Add `-LegacyBridge` to also build a ZIP in `legacy-bridge/` for older updaters that require the previous file list.
 
 For additional package checks, run the following in a test session. The mixed-DPI case needs two monitors at different scales.
 
 ```powershell
-$env:POMDESK_PACKAGE_DIR = (Resolve-Path './release/v1.0.9').Path
+$env:POMDESK_PACKAGE_DIR = (Resolve-Path './release/v1.0.10').Path
 cargo test --locked --test package -- --ignored --test-threads=1
 ./tools/verify-rc.ps1
 ./tools/check-tab-spacing.ps1

@@ -235,6 +235,11 @@ impl Desk {
             Action::Undo => {
                 if let Some(prev) = self.undo.pop() {
                     self.layout = prev.layout;
+                    if let Some((before, after)) = prev.rules {
+                        if self.settings.rules == after {
+                            self.settings.rules = before;
+                        }
+                    }
                     crate::displays::activate(&mut self.layout, &self.screens);
                     self.settings.boxes.extend(prev.removed);
                     self.settings.custom_fonts.extend(prev.fonts);
