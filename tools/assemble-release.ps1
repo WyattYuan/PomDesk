@@ -23,7 +23,7 @@ $bridge = "$dist/PomDesk-v$Version-win-x64.zip"
 Copy-Item -LiteralPath "$Source/PomDesk-v$Version-win-x64.zip" -Destination $portable -Force
 Copy-Item -LiteralPath "$Source/legacy-bridge/PomDesk-v$Version-win-x64.zip" -Destination $bridge -Force
 & $Compiler "/DSourceDir=$Source" "/DAppVersion=$Version" "/O$dist" "$root/installer/PomDesk.iss"
-if ($LASTEXITCODE -or (Get-Item -LiteralPath $setup).VersionInfo.ProductVersion -cne $Version) {
+if ($LASTEXITCODE -or (Get-Item -LiteralPath $setup).VersionInfo.ProductVersion.Trim() -cne $Version) {
     throw 'Installer build or version check failed.'
 }
 # Both generations of local updater verify individual executable hashes too.
@@ -46,6 +46,9 @@ try {
         }
     }
 } finally {
-    foreach ($key in $old.Keys) { [Environment]::SetEnvironmentVariable($key,$old[$key]) }
+    foreach ($key in $old.Keys) {
+        if ($null -eq $old[$key]) { Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($key,$old[$key]) }
+    }
 }
 Get-Content -LiteralPath "$dist/SHA256SUMS.txt"
