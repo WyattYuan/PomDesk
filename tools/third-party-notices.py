@@ -92,6 +92,25 @@ def generate():
         if license_id not in {"MIT", "0BSD", "BSD-2-Clause", "BSD-3-Clause", "Zlib",
                               "BSL-1.0", "Unicode-3.0", "CC0-1.0", "ISC"}:
             raise ValueError(f"Review license selection for {label}: {license_id}")
+        if (name, version) == ("seahash", "4.1.0") and "LICENSE" not in files:
+            # Keep the archive omission visible. The next commit added LICENSE only.
+            rev = "3088c5c912b70b586d27bf553fbe964e025a2c89"
+            data = (ROOT / "licenses/seahash-3088c5c.txt").read_bytes()
+            if (package["repository"] != "https://gitlab.redox-os.org/redox-os/seahash"
+                    or license_id != "MIT"
+                    or json.loads(files[".CARGO_VCS_INFO.JSON"])["git"]["sha1"]
+                    != "94b632aeac099031c373599313d5b5f0acbbaec0"
+                    or hashlib.sha256(data).hexdigest()
+                    != "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"):
+                raise ValueError("Review the supplemental SeaHash license reference")
+            groups[data.decode("utf-8").strip()].append(
+                "seahash 4.1.0 (MIT) - supplemental reference\n"
+                "The published crate declares MIT but omits the license text.\n"
+                "The text below comes from the next commit, which added only LICENSE.\n"
+                "That file contains no copyright attribution.\n"
+                f"Unofficial mirror: https://github.com/redox-unofficial-mirrors/seahash/blob/{rev}/LICENSE"
+            )
+            continue
         if (name, version) == ("taffy", "0.16.1"):
             # Cargo's include list omits the root LICENSE at this revision.
             data = (ROOT / "licenses/taffy-0.16.1.txt").read_bytes()
@@ -143,5 +162,7 @@ if __name__ == "__main__":
             raise SystemExit("Stale THIRD-PARTY-NOTICES.txt. Regenerate with tools/third-party-notices.py")
     else:
         OUTPUT.write_text(result, encoding="utf-8", newline="\n")
+    if missing and args.check:
+        raise SystemExit("Missing license texts: " + ", ".join(missing))
     for item in missing:
         print("Missing license text:", item)
