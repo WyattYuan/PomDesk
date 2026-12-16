@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify and extract the portable Inno Setup compiler
+        run: ./tools/get-inno.ps1
+      - name: Check, test and package Windows x64
+        run: ./tools/build-release.ps1 -Compiler ./target/inno6/ISCC.exe
+      - name: Verify draft assets
+        run: ./tools/draft-release.ps1

@@ -1,0 +1,31 @@
+name: Prepare unpublished release draft
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  draft:
+    if: github.repository == 'WyattYuan/PomDesk' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify and extract the portable Inno Setup compiler
+        run: ./tools/get-inno.ps1
+      - name: Check, test and package Windows x64
+        run: ./tools/build-release.ps1 -Compiler ./target/inno6/ISCC.exe
+      - name: Verify draft assets
+        run: ./tools/draft-release.ps1
+      - name: Create unpublished draft for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tools/draft-release.ps1 -Create
