@@ -23,7 +23,7 @@ use windows::Win32::{
     },
 };
 
-fn hwnd(win: &Window) -> Option<HWND> {
+pub(super) fn hwnd(win: &Window) -> Option<HWND> {
     let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(win).ok()?.as_raw() else {
         return None;
     };

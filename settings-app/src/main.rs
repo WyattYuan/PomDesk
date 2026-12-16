@@ -13,6 +13,7 @@ mod organize;
 mod preferences;
 mod rebase;
 mod search;
+mod window_dpi;
 
 use appearance::{Adjust, FontSlot, Menu, StylePage};
 use desktop::{Collection, Dialog};
@@ -102,7 +103,7 @@ fn emit(message: EditorEvent) {
     }
 }
 
-fn read_bounds(path: Option<&Path>, cx: &App) -> WindowBounds {
+fn read_bounds(path: Option<&Path>, cx: &App) -> (WindowBounds, Option<DisplayId>) {
     if let Some([x, y, w, h]) = path
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice::<[f32; 4]>(&b).ok())
@@ -110,13 +111,13 @@ fn read_bounds(path: Option<&Path>, cx: &App) -> WindowBounds {
         && h >= 560.
     {
         let bounds = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
-        if cx.displays().iter().any(|d| {
+        if let Some(display) = cx.displays().iter().find(|d| {
             let screen = d.bounds();
             screen.contains(&bounds.origin)
                 && screen.contains(&bounds.top_right())
                 && bounds.size.height <= screen.size.height
         }) {
-            return WindowBounds::Windowed(bounds);
+            return (WindowBounds::Windowed(bounds), Some(display.id()));
         }
     }
     let mut desired = size(px(1080.), px(722.));
@@ -125,7 +126,10 @@ fn read_bounds(path: Option<&Path>, cx: &App) -> WindowBounds {
         desired.width = desired.width.min((area.width - px(32.)).max(px(800.)));
         desired.height = desired.height.min((area.height - px(72.)).max(px(560.)));
     }
-    WindowBounds::Windowed(Bounds::centered(None, desired, cx))
+    (
+        WindowBounds::Windowed(Bounds::centered(None, desired, cx)),
+        None,
+    )
 }
 
 fn apply_theme(choice: ThemeChoice, appearance: WindowAppearance, cx: &mut App) -> bool {
@@ -174,17 +178,10 @@ impl Editor {
         });
         window.focus(&focus, cx);
         if let Some(path) = layout_file {
-            let last = std::rc::Rc::new(std::cell::Cell::new(None));
+            let last = std::rc::Rc::new(std::cell::Cell::new(window_dpi::client_bounds(window)));
             let observed = last.clone();
             cx.observe_window_bounds(window, move |_, win, _| {
-                let b = win.window_bounds().get_bounds();
-                let data: [f32; 4] = [
-                    b.origin.x.into(),
-                    b.origin.y.into(),
-                    b.size.width.into(),
-                    b.size.height.into(),
-                ];
-                if data[2] >= 800. && data[3] >= 560. {
+                if let Some(data) = window_dpi::client_bounds(win) {
                     observed.set(Some(data));
                 }
             })
@@ -613,14 +610,11 @@ fn main() {
     if !hosted && !lab {
         return;
     }
-    let layout_file = if lab {
-        None
-    } else {
-        std::env::args_os()
-            .skip_while(|a| a != "--layout-file")
-            .nth(1)
-            .map(PathBuf::from)
-    };
+    let layout_file = std::env::args_os()
+        .skip_while(|a| a != "--layout-file")
+        .nth(1)
+        .map(PathBuf::from)
+        .filter(|path| !lab || window_dpi::lab_layout(path));
     let (send, receive) = async_channel::unbounded();
     let opening = if hosted {
         let mut line = String::new();
@@ -711,8 +705,11 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            let (bounds, display_id) = read_bounds(layout_file.as_deref(), cx);
+            let restore = display_id.map(|_| bounds.get_bounds());
             let options = WindowOptions {
-                window_bounds: Some(read_bounds(layout_file.as_deref(), cx)),
+                window_bounds: Some(bounds),
+                display_id,
                 titlebar: Some(TitlebarOptions {
                     title: Some("PomDesk 设置中心".into()),
                     appears_transparent: true,
@@ -725,6 +722,11 @@ fn main() {
                 ..Default::default()
             };
             let task = gpui_kit::open_window(options, cx, move |win, cx| {
+                if let Some(saved) = restore {
+                    window_dpi::restore(win, saved);
+                    win.bounds_changed(cx);
+                }
+                window_dpi::install(win);
                 cx.new(|cx| Editor::new(opening, hosted, layout_file, win, cx))
             });
             cx.spawn(async move |cx: &mut AsyncApp| {
