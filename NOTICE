@@ -1,0 +1,26 @@
+PomDesk
+Copyright 2026 PomDesk contributors
+
+PomDesk source code is licensed under the Apache License, Version 2.0.
+See LICENSE for the full text. Third-party code and artwork retain their
+respective licenses.
+
+GPUI 0.3.0 (Apache-2.0)
+Copyright 2022 - 2025 Zed Industries, Inc.
+https://github.com/zed-industries/gpui
+
+GPUI Kit, GPUI Base and GPUI Component 1.0.0 (Apache-2.0)
+Copyright 2024 - 2026 Longbridge <https://longbridge.com>
+https://github.com/longbridge/gpui-kit
+
+Lucide icons from gpui-kit-assets 1.0.0 (ISC)
+Copyright (c) 2026 Lucide Icons and Contributors
+Icons derived from Feather (MIT)
+Copyright (c) 2013-present Cole Bemis
+The icon license texts and list of Feather-derived icons appear in
+settings-app/NOTICE.txt in the source tree and in the combined notices
+distributed with PomDesk.
+
+Build-time dependency: option-ext 0.2.0 (Mozilla Public License, Version 2.0)
+Source code: https://docs.rs/crate/option-ext/0.2.0/source/
+License: https://www.mozilla.org/MPL/2.0/

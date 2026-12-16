@@ -1,0 +1,1 @@
+这里的 21 个 [Lucide](https://lucide.dev/) SVG 来自本项目已锁定的 gpui-kit-assets 1.0.0 包，保留原始路径数据。history.svg 对应原包的 rotate-ccw-clock.svg。设置窗口由 GPUI Kit 提供同源图标。许可及版权声明见 [NOTICE.txt](../../settings-app/NOTICE.txt) 中的 Lucide 和 Feather 部分，随试用包分发。
