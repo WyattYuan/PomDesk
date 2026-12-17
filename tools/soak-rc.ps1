@@ -23,12 +23,12 @@
     samples. Timings use nearest-rank P95. The stress tabs share the same files,
     alternating normal and compact date-grouped layouts.
     Idle/long measurement reads process counters only, without sending messages.
-    Run summaries and incremental samples go to evidence/v1.0.11/soak/<run>.
+    Run summaries and incremental samples go to evidence/v1.0.12/soak/<run>.
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('idle','stress','large','long')][string[]]$Stage = @('idle','stress','large'),
-    [ValidateNotNullOrEmpty()][string]$BinDir = 'release/v1.0.11',
+    [ValidateNotNullOrEmpty()][string]$BinDir = 'release/v1.0.12',
     [ValidateRange(32,10000)][int]$Items,
     [ValidateRange(1,86400)][int]$IdleSeconds = 600,
     [ValidateRange(1,86400)][int]$LongSeconds = 28800,
@@ -43,7 +43,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $tag = [guid]::NewGuid().ToString('N')
 $temp = Join-Path $root "target/soak-$tag"
-$output = Join-Path $root "evidence/v1.0.11/soak/$(Get-Date -Format yyyyMMdd-HHmmss)-$($tag.Substring(0,8))"
+$output = Join-Path $root "evidence/v1.0.12/soak/$(Get-Date -Format yyyyMMdd-HHmmss)-$($tag.Substring(0,8))"
 $exe = Join-Path $temp 'PomDesk.exe'
 $defaults = @{
     idle   = @{ count=100;   warm=10;  interval=5 }

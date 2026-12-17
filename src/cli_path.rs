@@ -254,12 +254,15 @@ pub fn set(enabled: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn setup(install: bool) -> Result<()> {
-    if apply(if install {
-        Action::Install
-    } else {
-        Action::Uninstall
-    })? {
+pub fn setup(command: &str) -> Result<()> {
+    let action = match command {
+        "--install-cli-path" => Action::Install,
+        "--uninstall-cli-path" => Action::Uninstall,
+        "--enable-cli-path" => Action::Enable,
+        "--disable-cli-path" => Action::Disable,
+        _ => anyhow::bail!("无效的 PATH 操作。"),
+    };
+    if apply(action)? {
         notify();
     }
     Ok(())

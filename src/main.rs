@@ -127,8 +127,16 @@ fn main() {
         use desktop_menu::Registration;
         let mut args = std::env::args().skip(1);
         let mode = match (args.next().as_deref(), args.next()) {
-            (Some(action @ ("--install-cli-path" | "--uninstall-cli-path")), None) => {
-                if let Err(e) = cli_path::setup(action == "--install-cli-path") {
+            (
+                Some(
+                    action @ ("--install-cli-path"
+                    | "--uninstall-cli-path"
+                    | "--enable-cli-path"
+                    | "--disable-cli-path"),
+                ),
+                None,
+            ) => {
+                if let Err(e) = cli_path::setup(action) {
                     eprintln!("PomDesk: {e:#}");
                     std::process::exit(1);
                 }

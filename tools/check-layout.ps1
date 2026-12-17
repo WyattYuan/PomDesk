@@ -3,7 +3,7 @@
 # Coordinates use the GPUI client scale. Never send input to the foreground.
 [CmdletBinding()]
 param(
-    [string]$OutDir = "$PSScriptRoot\..\evidence\v1.0.11\layout-check",
+    [string]$OutDir = "$PSScriptRoot\..\evidence\v1.0.12\layout-check",
     [switch]$Capture,
     [string]$BinDir = "$PSScriptRoot\..\release\qa-v1",
     [string]$Origin = ''

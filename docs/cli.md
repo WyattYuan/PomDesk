@@ -59,4 +59,4 @@ The user and their agent decide when to execute. CLI operations never wait for i
 
 ## Testing
 
-Run `python tools/check-cli.py release/v1.0.11` on Windows. It starts an offscreen `--lab` host and only moves generated files. Real Explorer icon placement is disabled in lab mode.
+Run `python tools/check-cli.py release/v1.0.12` on Windows. It starts an offscreen `--lab` host and only moves generated files. Real Explorer icon placement is disabled in lab mode.

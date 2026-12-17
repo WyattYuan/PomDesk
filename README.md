@@ -12,7 +12,7 @@ PomDesk groups files into resizable, tabbed boxes on the Windows 11 x64 desktop.
 ## Getting started
 
 1. Open [official releases](https://github.com/WyattYuan/PomDesk/releases) and choose an installer or portable build. Follow the [download and verification guide](docs/downloads.md). Run the installer for your account or extract the full portable ZIP to a new folder.
-2. Start `PomDesk.exe`. Click its notification area icon to open Settings (设置中心).
+2. Leave **Launch PomDesk now** checked on the final page, or start `PomDesk.exe` in the portable folder. Click its notification area icon to open Settings (设置中心).
 3. Select 盒子管理 → ＋ 新建盒子 to create a box. Use 设置 on its row to change its appearance or behavior. The ··· menu includes rename and folder options.
 
 ### Command line
@@ -50,7 +50,7 @@ The CLI returns JSON. Applying a collection plan moves real files without a sepa
 
 ### Optional desktop menu
 
-The installer registers the desktop submenu when available. For the portable build, run `.\PomDesk.exe --register-desktop-menu` from the extracted folder to add a per-user **PomDesk** submenu. Right-click the desktop and select **Show more options** to find it. Run `.\PomDesk.exe --unregister-desktop-menu` to remove it.
+Setup selects the desktop submenu by default. Clear the checkbox to skip it. For the portable build, run `.\PomDesk.exe --register-desktop-menu` from the extracted folder to add a per-user **PomDesk** submenu. Right-click the desktop and select **Show more options** to find it. Run `.\PomDesk.exe --unregister-desktop-menu` to remove it.
 
 ### Exit, upgrade or remove
 

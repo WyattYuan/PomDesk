@@ -12,7 +12,7 @@ PomDesk 在 Windows 11 x64 桌面上用盒子整理文件。你可以把已有�
 ## 开始使用
 
 1. 到[官方发布页](https://github.com/WyattYuan/PomDesk/releases)选择安装版或完整便携版，按照[下载与校验说明](docs/downloads.md)核对文件。运行安装程序，或将完整便携包解压到新目录。
-2. 双击 `PomDesk.exe`，然后单击托盘图标打开设置中心。
+2. 安装完成时保留「立即启动 PomDesk」或在便携目录双击 `PomDesk.exe`，然后单击托盘图标打开设置中心。
 3. 在「盒子管理」中点「＋ 新建盒子」。每行的「设置」可调整该盒子的外观和交互，「···」提供重命名、修改映射路径等操作。
 
 ### 命令行
@@ -50,7 +50,7 @@ pomdesk-cli collect preview
 
 ### 桌面右键菜单
 
-安装版会在可用时注册桌面菜单。使用便携版时，在解压目录中运行 `.\PomDesk.exe --register-desktop-menu`，为当前用户添加 **PomDesk** 子菜单。右键单击桌面空白处，选择「显示更多选项」即可找到。运行 `.\PomDesk.exe --unregister-desktop-menu` 可移除菜单。
+安装向导默认勾选「添加桌面右键菜单」，可取消。使用便携版时，在解压目录中运行 `.\PomDesk.exe --register-desktop-menu`，为当前用户添加 **PomDesk** 子菜单。右键单击桌面空白处，选择「显示更多选项」即可找到。运行 `.\PomDesk.exe --unregister-desktop-menu` 可移除菜单。
 
 ### 退出、升级与移除
 

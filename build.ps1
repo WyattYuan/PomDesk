@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ($EditorLab -and $Package) { throw 'The snapshots editor is for testing only.' }
 if (!$OutputDirectory) {
-    $OutputDirectory = Join-Path $PSScriptRoot ($EditorLab ? 'release/qa-v1' : 'release/v1.0.11')
+    $OutputDirectory = Join-Path $PSScriptRoot ($EditorLab ? 'release/qa-v1' : 'release/v1.0.12')
 }
 
 function Invoke-ProjectCargo {
