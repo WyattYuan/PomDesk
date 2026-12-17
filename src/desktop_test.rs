@@ -872,7 +872,18 @@ unsafe fn verify_default_storage(hub: HWND, dir: &Path, displays: &[Screen]) {
     app.writer.finish().unwrap();
     drop(app);
     let previous = dir.join("detached");
-    fs::rename(&root, &previous).unwrap();
+    // Drop requests asynchronous watcher shutdown. Windows can still hold a
+    // child directory open briefly, preventing the parent from being renamed.
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match fs::rename(&root, &previous) {
+            Ok(()) => break,
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => panic!("failed to detach {}: {e}", root.display()),
+        }
+    }
     let (store, saved) = Store::open(dir.to_owned()).unwrap();
     let mut app = Desk::new(hub, store, saved, true, Instant::now(), displays.to_vec()).unwrap();
     app.isolated = true;
