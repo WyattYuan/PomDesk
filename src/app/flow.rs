@@ -1,3 +1,4 @@
+use super::activity::Scope;
 use super::*;
 use crate::agent_api::{fail, ok};
 use crate::preferences::{CommandToEditor as Reply, MoveItem, Rules};
@@ -47,16 +48,34 @@ enum Job {
     Legacy(Rules, Vec<(PathBuf, String)>),
     Acknowledge(transfer::Returns),
     ShellChange,
-    Execute(Vec<Request>, Conflict, Option<Origins>, Intent),
+    Execute(Box<Batch>, Option<Conflict>),
     Undo,
     Recover,
 }
 enum Response {
+    Conflict(Box<Batch>, PathBuf),
+    Rejected(io::Error),
     AgentScan(Box<Rules>, Responder, io::Result<rules::Scan>),
     Scan(Box<Rules>, Mode, io::Result<rules::Scan>),
     Results(Vec<Outcome>, Intent, io::Result<transfer::Returns>),
     Acknowledged(io::Result<()>),
     ShellChange(io::Result<()>),
+}
+struct Batch {
+    requests: Vec<Request>,
+    origins: Origins,
+    intent: Intent,
+}
+impl Batch {
+    // Drag/paste uses one directory. Recheck all identities as one unit
+    // before prompting or touching the first file, then the transfer layer
+    // checks again on locked handles for each actual write.
+    fn check(&mut self) -> io::Result<Option<PathBuf>> {
+        let paths: Vec<_> = self.requests.iter().map(|r| r.source.clone()).collect();
+        self.origins.verify(&paths)?;
+        self.origins.pin_directory(&self.requests[0].destination)?;
+        Ok(conflicting_target(&self.requests))
+    }
 }
 pub(super) struct Preview {
     storage: StorageRoot,
@@ -66,6 +85,8 @@ pub(super) struct Preview {
     origins: Origins,
 }
 pub(super) struct Transfers {
+    pub(super) shell: shell::Pool,
+    running: std::collections::VecDeque<Scope>,
     plan: Option<AgentPlan>,
     results: std::collections::VecDeque<(String, Value)>,
     pub(super) last: String,
@@ -113,8 +134,12 @@ impl Transfers {
             };
             let mut watch = rules::Watch::default();
             while let Ok(job) = jobs.recv() {
-                if stop.load(Ordering::Relaxed) {
-                    break;
+                if stop.load(Ordering::Relaxed)
+                    && !matches!(job, Job::ShellChange | Job::Acknowledge(_))
+                {
+                    // Finish durable bookkeeping for operations that already
+                    // ran, but never begin a new transfer during shutdown.
+                    continue;
                 }
                 let result = match job {
                     Job::AgentScan(rules, reply) => {
@@ -154,17 +179,30 @@ impl Transfers {
                         transfer::undo_last(&journal, Conflict::KeepBoth, &stop),
                         Intent::Undo,
                     ),
-                    Job::Execute(requests, policy, origins, intent) => {
-                        let results = if let Some(ids) = origins {
-                            if matches!(intent, Intent::Agent(..)) {
-                                transfer::execute_plan(&journal, &requests, &stop, &ids)
-                            } else {
-                                transfer::execute_checked(&journal, &requests, policy, &stop, &ids)
+                    Job::Execute(mut batch, policy) => {
+                        match policy.map_or_else(|| batch.check(), |_| Ok(None)) {
+                            Err(e) => Response::Rejected(e),
+                            Ok(Some(path)) if !lab => Response::Conflict(batch, path),
+                            Ok(_) => {
+                                let Batch {
+                                    requests,
+                                    origins,
+                                    intent,
+                                } = *batch;
+                                let results = if matches!(intent, Intent::Agent(..)) {
+                                    transfer::execute_plan(&journal, &requests, &stop, &origins)
+                                } else {
+                                    transfer::execute_checked(
+                                        &journal,
+                                        &requests,
+                                        policy.unwrap_or(Conflict::Skip),
+                                        &stop,
+                                        &origins,
+                                    )
+                                };
+                                outcome(&mut watch, results, intent)
                             }
-                        } else {
-                            transfer::execute(&journal, &requests, policy, &stop)
-                        };
-                        outcome(&mut watch, results, intent)
+                        }
                     }
                 };
                 if out.send(result).is_err() {
@@ -174,6 +212,8 @@ impl Transfers {
             }
         });
         let mut state = Self {
+            shell: Default::default(),
+            running: Default::default(),
             plan: None,
             results: Default::default(),
             last: "本次启动后还没有文件操作记录。".into(),
@@ -193,12 +233,23 @@ impl Transfers {
         state
     }
     fn send(&mut self, job: Job) {
+        let reserved = match &job {
+            Job::Execute(batch, ..) => Some(Scope::transfers(&batch.requests)),
+            Job::Undo | Job::Recover => Some(Scope::All),
+            _ => None,
+        };
         if self.tx.as_ref().is_some_and(|tx| tx.send(job).is_ok()) {
+            if let Some(scope) = reserved {
+                self.running.push_back(scope);
+            }
             self.pending += 1;
         }
     }
+    pub(super) fn overlaps(&self, scope: &Scope) -> bool {
+        self.shell.overlaps(scope) || self.running.iter().any(|s| s.overlaps(scope))
+    }
     pub(super) fn busy(&self) -> bool {
-        self.pending != 0
+        self.pending != 0 || self.shell.busy()
     }
     pub(super) fn finish(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -788,8 +839,11 @@ impl Desk {
             created.insert(dir.clone());
         }
         let requests: Vec<_> = planned.into_iter().map(|(r, _)| r).collect();
+        if self.files.overlaps(&Scope::transfers(&requests)) {
+            return Err(shell::IN_USE.into());
+        }
         let conflict = if matches!(intent, Intent::Collection) {
-            self.conflict(&requests)
+            self.conflict(conflicting_target(&requests))
         } else {
             Conflict::Skip
         };
@@ -817,15 +871,21 @@ impl Desk {
         self.sync_catalog(true);
         self.refresh_editor();
         self.request_render();
-        self.files
-            .send(Job::Execute(requests, conflict, Some(origins), intent));
+        self.files.send(Job::Execute(
+            Box::new(Batch {
+                requests,
+                origins,
+                intent,
+            }),
+            Some(conflict),
+        ));
         Ok(())
     }
-    unsafe fn conflict(&self, requests: &[Request]) -> Conflict {
+    unsafe fn conflict(&self, target: Option<PathBuf>) -> Conflict {
         if self.isolated {
             return Conflict::Skip;
         }
-        let Some(target) = conflicting_target(requests) else {
+        let Some(target) = target else {
             return Conflict::Skip;
         };
         match ui::choose(
@@ -983,10 +1043,6 @@ impl Desk {
         if self.lab {
             return;
         }
-        if self.files.busy() {
-            self.report("请等待本次文件操作结束后再粘贴。");
-            return;
-        }
         let Some(n) = self.layout.group(id).map(|g| g.active) else {
             return;
         };
@@ -1053,6 +1109,17 @@ impl Desk {
         Some(dir)
     }
 
+    fn bind_destination(&self, origins: &mut Origins, dir: &Path) -> io::Result<()> {
+        if let Some(id) = self.catalog.lists.get(dir).and_then(|l| l.directory) {
+            origins.expect_directory(dir, id)
+        } else if origins.has_directory(dir) {
+            Ok(())
+        } else {
+            // Inactive tabs and newly mapped folders can have no listing.
+            // Pin these now, never after a delayed right-drag menu.
+            origins.pin_directory(dir)
+        }
+    }
     unsafe fn enqueue(
         &mut self,
         paths: Vec<PathBuf>,
@@ -1065,10 +1132,6 @@ impl Desk {
             self.report("源或目标路径不可用。");
             return;
         }
-        if !dir.is_dir() {
-            self.report("目标文件夹暂时不可用。");
-            return;
-        }
         let mut origins = match origins.map(Ok).unwrap_or_else(|| Origins::capture(&paths)) {
             Ok(ids) => ids,
             Err(e) => {
@@ -1076,7 +1139,7 @@ impl Desk {
                 return;
             }
         };
-        if let Err(e) = origins.pin_directory(&dir) {
+        if let Err(e) = self.bind_destination(&mut origins, &dir) {
             self.report(&format!("无法验证目标文件夹。{e}"));
             return;
         }
@@ -1092,11 +1155,18 @@ impl Desk {
         if requests.is_empty() {
             return;
         }
-        let conflict = self.conflict(&requests);
-        if conflict != Conflict::Cancel {
-            self.files
-                .send(Job::Execute(requests, conflict, Some(origins), intent));
+        if self.files.overlaps(&Scope::transfers(&requests)) {
+            self.report(shell::IN_USE);
+            return;
         }
+        self.files.send(Job::Execute(
+            Box::new(Batch {
+                requests,
+                origins,
+                intent,
+            }),
+            None,
+        ));
     }
     pub(super) unsafe fn receive(&mut self, item: host::Incoming) -> Result<()> {
         let valid = self.panels.get(&item.target.id).is_some_and(|panel| {
@@ -1137,24 +1207,36 @@ impl Desk {
         let Some(first) = paths.first() else {
             return Ok(());
         };
-        if let Err(e) = origins.verify(&paths) {
-            self.report(&format!("拖放源已发生变化。{e}"));
-            return Ok(());
-        }
         let pos = host::cursor();
         let (dir, default) = if let Some(dest) = target {
             if dest.heading && keys.alt && paths.len() == 1 && first.is_dir() {
+                if let Err(e) = origins.verify(&paths) {
+                    self.report(&format!("拖放源已发生变化。{e}"));
+                    return Ok(());
+                }
                 return self.map(Some((dest.id, None)), pos, first.clone());
             }
             let index = self.slot(dest.id, dest.tab).tab;
             let Some(tab) = self.layout.group(dest.id).and_then(|g| g.tabs.get(index)) else {
                 return Ok(());
             };
+            // A legacy empty tab is the only target whose resolution creates
+            // a directory and commits a new mapping before the transfer runs.
+            if matches!(&tab.content, Content::Links(items) if items.is_empty()) {
+                if let Err(e) = origins.verify(&paths) {
+                    self.report(&format!("拖放源已发生变化。{e}"));
+                    return Ok(());
+                }
+            }
             let mapped = matches!(tab.content, Content::Folder(_));
             let folder = self.subfolder(dest).filter(|dir| !paths.contains(dir));
             if folder.is_none() && !keys.right && !keys.ctrl && !keys.alt && !keys.shift {
                 if let Some(current) = self.directory(dest.id, index) {
                     if paths.iter().all(|p| p.parent() == Some(current.as_path())) {
+                        if let Err(e) = origins.verify(&paths) {
+                            self.report(&format!("拖放源已发生变化。{e}"));
+                            return Ok(());
+                        }
                         return self.reorder_files(dest, &paths);
                     }
                 }
@@ -1174,7 +1256,7 @@ impl Desk {
             };
             (dir, FileAction::Move)
         };
-        if let Err(e) = origins.pin_directory(&dir) {
+        if let Err(e) = self.bind_destination(&mut origins, &dir) {
             self.report(&format!("无法核对投放目标。{e}"));
             return Ok(());
         }
@@ -1228,6 +1310,19 @@ impl Desk {
         while let Ok(message) = self.files.rx.try_recv() {
             self.files.pending = self.files.pending.saturating_sub(1);
             match message {
+                Response::Rejected(err) => {
+                    self.files.running.pop_front();
+                    self.report(&format!("无法核对文件或目标目录，已取消操作。{err}"));
+                }
+                Response::Conflict(batch, path) => {
+                    self.files.running.pop_front();
+                    if !self.exit {
+                        let choice = self.conflict(Some(path));
+                        if choice != Conflict::Cancel {
+                            self.files.send(Job::Execute(batch, Some(choice)));
+                        }
+                    }
+                }
                 Response::AgentScan(rules, reply, scan) => {
                     let response = if *rules != self.settings.rules {
                         fail("plan_stale", "Rules changed")
@@ -1284,6 +1379,7 @@ impl Desk {
                 Response::Acknowledged(Ok(())) => {}
                 Response::Acknowledged(Err(e)) => self.pause_automatic(&e.to_string()),
                 Response::Results(results, intent, returns) => {
+                    self.files.running.pop_front();
                     let unresolved = (matches!(intent, Intent::Recover) && !results.is_empty())
                         || results.iter().any(|r| r.status == Status::Incomplete);
                     let response = if let Intent::Agent(id, reply) = &intent {
@@ -1546,6 +1642,47 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preflight_rejects_replaced_destination_or_one_replaced_source() {
+        let sample = tempfile::tempdir().unwrap();
+        let dir = sample.path();
+        let dest = dir.join("usb");
+        fs::create_dir(&dest).unwrap();
+        let paths = [dir.join("first.txt"), dir.join("second.txt")];
+        for path in &paths {
+            fs::write(path, b"original").unwrap();
+        }
+        let mut origins = Origins::capture(&paths).unwrap();
+        let displayed = transfer::Directory::lock(&dest, false).unwrap().id();
+        origins.expect_directory(&dest, displayed).unwrap();
+        let mut batch = Batch {
+            requests: paths
+                .iter()
+                .map(|source| Request {
+                    source: source.clone(),
+                    destination: dest.clone(),
+                    action: FileAction::Move,
+                })
+                .collect(),
+            origins,
+            intent: Intent::Move,
+        };
+        assert_eq!(batch.check().unwrap(), None);
+        fs::write(dest.join("first.txt"), b"existing").unwrap();
+        assert_eq!(batch.check().unwrap(), Some(dest.join("first.txt")));
+        fs::rename(&dest, dir.join("detached")).unwrap();
+        fs::create_dir(&dest).unwrap();
+        assert!(batch.check().is_err());
+        assert!(dest.read_dir().unwrap().next().is_none());
+        batch.origins = Origins::capture(&paths).unwrap();
+        batch.origins.pin_directory(&dest).unwrap();
+        fs::rename(&paths[1], dir.join("saved")).unwrap();
+        fs::write(&paths[1], b"replacement").unwrap();
+        assert!(batch.check().is_err());
+        assert_eq!(fs::read(&paths[0]).unwrap(), b"original");
+        assert_eq!(fs::read(&paths[1]).unwrap(), b"replacement");
+    }
+
     #[test]
     fn conflicts_detected_across_tabs_before_the_first_move() {
         let sample = tempfile::tempdir().unwrap();

@@ -136,18 +136,20 @@ unsafe fn file_data(paths: &[PathBuf], cut: bool) -> Result<IDataObject> {
 
 /// # Safety
 /// Call on the OLE-initialized UI thread, and flush before uninitializing OLE.
-pub unsafe fn copy(paths: &[PathBuf], cut: bool) -> Result<()> {
-    let origins = if cut {
-        Some(Origins::capture(paths).map_err(|e| Error::new(E_INVALIDARG, e.to_string()))?)
-    } else {
-        None
-    };
-    let data = file_data(paths, cut)?;
+pub unsafe fn copy(paths: &[PathBuf], cut: Option<Origins>) -> Result<()> {
+    let data = file_data(paths, cut.is_some())?;
+    // Preparing Shell formats can take time. Bind a cut to the selection
+    // the user made, never to a new snapshot of a later namesake.
+    if let Some(origins) = &cut {
+        origins
+            .verify(paths)
+            .map_err(|e| Error::new(E_INVALIDARG, e.to_string()))?;
+    }
     OleSetClipboard(&data)?;
     OWNED.replace(Some(ClipboardFiles {
         data,
         sequence: GetClipboardSequenceNumber(),
-        cut: origins,
+        cut,
     }));
     Ok(())
 }

@@ -47,6 +47,7 @@ pub enum Ready {
     Listing {
         token: u64,
         path: PathBuf,
+        directory: Option<crate::transfer::Identity>,
         result: io::Result<Vec<Record>>,
     },
     Icon {
@@ -89,6 +90,15 @@ impl Assets {
                 let Ok((path, token, recent, shortcuts)) = request else {
                     break;
                 };
+                // Bind drops to the folder that was displayed, even if a
+                // removable drive is later replaced under the same letter.
+                let directory = if recent {
+                    None
+                } else {
+                    crate::transfer::Directory::lock(&path, false)
+                        .ok()
+                        .map(|d| d.id())
+                };
                 let result = if recent {
                     crate::recent::list(&path).map(|entries| {
                         entries
@@ -106,6 +116,7 @@ impl Assets {
                 if !send_listing(Ready::Listing {
                     token,
                     path,
+                    directory,
                     result,
                 }) {
                     break;

@@ -56,10 +56,15 @@ unsafe fn send(
 unsafe fn settle(app: &mut Desk) {
     let start = Instant::now();
     loop {
+        app.shell_done().unwrap();
         app.job_done().unwrap();
         app.catalog.collect();
         app.paint(None).unwrap();
-        if !app.files.busy() && app.catalog.idle() {
+        let checking = app
+            .panels
+            .values()
+            .any(|p| p.files().pump_selection_checks());
+        if !app.files.busy() && app.catalog.idle() && !checking {
             break;
         }
         assert!(
@@ -173,14 +178,16 @@ fn isolated_shell_transfers_reconnects_and_restores() {
             Hit::Item(0)
         );
         assert!(files.restore_file(&moved));
-        assert!(files.verify_selection(std::slice::from_ref(&moved)).is_ok());
+        let paths = std::slice::from_ref(&moved);
+        let selection = files.selection_origins(paths).unwrap();
+        assert!(selection.verify(paths).is_ok());
         let original = dir.join("original.txt");
         fs::rename(&moved, &original).unwrap();
         fs::write(&moved, b"unchanged").unwrap();
-        assert!(files
-            .verify_selection(std::slice::from_ref(&moved))
-            .is_err());
-        assert!(files.selected().is_empty());
+        assert!(selection.verify(paths).is_err());
+        app.sync_catalog(true);
+        settle(&mut app);
+        assert!(app.panels[&first].files().selected().is_empty());
         fs::remove_file(&moved).unwrap();
         fs::rename(&original, &moved).unwrap();
         app.undo_files();
@@ -446,6 +453,7 @@ fn isolated_shell_transfers_reconnects_and_restores() {
         fs::rename(previous, storage.join("文档")).unwrap();
         app.preview_candidates(false).unwrap();
         settle(&mut app);
+        let dragged = crate::transfer::Origins::capture(std::slice::from_ref(&retained)).unwrap();
         fs::rename(&retained, dir.join("original")).unwrap();
         fs::write(&retained, b"replacement").unwrap();
         app.submit_collection(vec![retained.display().to_string()])
@@ -474,6 +482,22 @@ fn isolated_shell_transfers_reconnects_and_restores() {
         assert!(!app.settings.loose.contains(&key));
         app.keep_desktop(leave_id).unwrap();
         assert!(app.settings.loose.contains(&key));
+        // Reject a stale drop before a legacy empty tab is converted to storage.
+        app.place(
+            Some(Dest {
+                id: leave_id,
+                tab: 0,
+                before: 0,
+                over: None,
+                heading: false,
+                tab_bar: false,
+            }),
+            vec![retained.clone()],
+            crate::ole::Keys::internal(false, false, false, false),
+            dragged,
+        )
+        .unwrap();
+        assert!(!storage.join("不迁移").exists());
         assert_eq!(
             app.layout.group(leave_id).unwrap().current().content,
             Content::Links(vec![])
@@ -500,6 +524,7 @@ fn isolated_shell_transfers_reconnects_and_restores() {
         app.writer.finish().unwrap();
         assert_eq!(Store::open(dir.clone()).unwrap().1.unwrap(), app.layout);
         drop(app);
+        verify_background_commands(hub, root, &dir.join("file-ops"), &displays);
         verify_double_clicks(hub, root, &dir.join("click-input"), &displays);
         verify_default_storage(hub, &dir.join("default-storage"), &displays);
         replay_after_interrupted_return(hub, &dir.join("replay"), &displays);
@@ -510,6 +535,172 @@ fn isolated_shell_transfers_reconnects_and_restores() {
         OleUninitialize();
         sample.close().unwrap();
     }
+}
+
+unsafe fn verify_background_commands(hub: HWND, root: HWND, dir: &Path, screens: &[Screen]) {
+    use super::{activity::Scope, shell::Work};
+    use crate::transfer::Origins;
+    use std::{sync::mpsc, time::Duration};
+    let slow = dir.join("usb");
+    let fast = dir.join("local");
+    fs::create_dir_all(&slow).unwrap();
+    fs::create_dir_all(&fast).unwrap();
+    let held = slow.join("copy.txt");
+    let before = fast.join("before.txt");
+    let after = fast.join("after.txt");
+    let other = fast.join("other.txt");
+    for name in [&held, &before, &other] {
+        fs::write(name, b"original").unwrap();
+    }
+    let mut layout = Layout::default();
+    layout.add_group(
+        screens[0].place(R::new(10, -7960, 500, 360)),
+        config::folder(slow.clone()),
+    );
+    let id = layout.add_group(
+        screens[1].place(R::new(-1500, -7870, 500, 360)),
+        config::folder(fast.clone()),
+    );
+    let (store, _) = Store::open(dir.to_owned()).unwrap();
+    let mut app = Desk::new(
+        hub,
+        store,
+        Some(layout),
+        true,
+        Instant::now(),
+        screens.to_vec(),
+    )
+    .unwrap();
+    app.isolated = true;
+    app.reconcile(Some(root)).unwrap();
+    settle(&mut app);
+
+    // No sleeps decide whether the UI is responsive. The first worker cannot
+    // finish until a different box has processed input and a real Shell rename.
+    let (started, ready) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let timeout = Duration::from_secs(15);
+    app.shell_work(Work::Probe(
+        held.clone(),
+        Box::new(move |owner| {
+            started
+                .send((std::thread::current().id(), owner.0 as isize))
+                .unwrap();
+            wait.recv_timeout(timeout).unwrap();
+        }),
+    ));
+    let (thread, owner) = ready.recv_timeout(timeout).unwrap();
+    assert_ne!(thread, std::thread::current().id());
+    assert_ne!(owner, hub.0 as isize);
+    assert!(app.files.busy() && app.files.overlaps(&Scope::paths([slow.as_path()])));
+    app.request_exit();
+    assert!(!app.exit);
+    app.shell_work(Work::Delete(
+        vec![held.clone()],
+        Origins::capture(std::slice::from_ref(&held)).unwrap(),
+        true,
+    ));
+    let view = app.panels[&id].files();
+    assert!(view.restore_file(&before));
+    let proof = view.edit_proof(before.clone()).unwrap();
+    app.shell_work(Work::Rename {
+        edit: proof,
+        name: "after.txt".into(),
+        isolated: true,
+    });
+    assert!(app.files.overlaps(&Scope::paths([after.as_path()])));
+    assert!(app.panels[&id].files().restore_file(&other));
+    let timer = Instant::now();
+    let mut frames = 0;
+    let mut msg = MSG::default();
+    loop {
+        app.paint(Some(id)).unwrap();
+        frames += 1;
+        if PeekMessageW(
+            &mut msg,
+            Some(hub),
+            host::SHELL_DONE,
+            host::SHELL_DONE,
+            PM_REMOVE,
+        )
+        .as_bool()
+        {
+            app.event(&msg).unwrap();
+            if !app.files.overlaps(&Scope::paths([after.as_path()])) {
+                break;
+            }
+        }
+        assert!(
+            timer.elapsed() < timeout,
+            "background rename did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    println!(
+        "shell-busy: {frames} repaints, parallel rename in {:?}",
+        timer.elapsed()
+    );
+    assert!(app.files.shell.busy());
+    assert_eq!(fs::read(&held).unwrap(), b"original");
+    assert_eq!(fs::read(&after).unwrap(), b"original");
+    assert!(!before.exists());
+    release.send(()).unwrap();
+    settle(&mut app);
+    let view = app.panels[&id].files();
+    assert_eq!(
+        view.paths_at(&view.selected()),
+        std::slice::from_ref(&other)
+    );
+
+    // A path may be replaced between selection and asynchronous execution.
+    let ids = view
+        .selection_origins(std::slice::from_ref(&other))
+        .unwrap();
+    fs::rename(&other, fast.join("saved.txt")).unwrap();
+    fs::write(&other, b"replacement").unwrap();
+    app.shell_work(Work::Delete(vec![other.clone()], ids, true));
+    app.sync_catalog(true);
+    settle(&mut app);
+    assert_eq!(fs::read(&other).unwrap(), b"replacement");
+    assert!(app.panels[&id].files().selected().is_empty());
+    let ids = Origins::capture(std::slice::from_ref(&after)).unwrap();
+    app.shell_work(Work::Delete(vec![after.clone()], ids, true));
+    settle(&mut app);
+    assert!(!after.exists());
+    assert_eq!(fs::read(&other).unwrap(), b"replacement");
+    assert!(!app.files.busy());
+    let expected = app.catalog.lists[&fast].directory.unwrap();
+    fs::create_dir(fast.join("新建文件夹")).unwrap();
+    app.shell_work(Work::NewFolder {
+        id,
+        tab: 0,
+        dir: fast.clone(),
+        expected: Some(expected),
+        epoch: app.input_epoch,
+    });
+    // User activity before completion must prevent automatic rename from
+    // taking focus in a box the user has left.
+    let key = MSG {
+        hwnd: app.panels[&id].files().hwnd(),
+        message: WM_KEYDOWN,
+        wParam: WPARAM(VK_F5.0 as usize),
+        ..Default::default()
+    };
+    assert!(app.input(id, &key).unwrap());
+    settle(&mut app);
+    assert!(fast.join("新建文件夹 (2)").is_dir());
+    assert!(app.pending_edit.is_empty());
+    assert!(!app.panels[&id].files().manipulating());
+    app.shell_work(Work::NewFolder {
+        id,
+        tab: 0,
+        dir: slow.clone(),
+        expected: Some(expected),
+        epoch: app.input_epoch,
+    });
+    settle(&mut app);
+    assert!(!slow.join("新建文件夹").exists());
+    app.writer.finish().unwrap();
 }
 
 unsafe fn verify_title_gestures(app: &mut Desk, id: u64) {
@@ -755,7 +946,7 @@ unsafe fn verify_manual_and_dates(app: &mut Desk, id: u64) {
         None
     );
     assert!(files.restore_file(&original[1]));
-    files.edit_label(1);
+    files.edit_label(1, false);
     let editor = HWND(
         SendMessageW(
             h,

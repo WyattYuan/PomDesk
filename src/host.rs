@@ -22,6 +22,7 @@ use windows::{
 };
 pub const CONTROL: PCWSTR = w!("PomDesk.Control.1");
 pub const CARD: PCWSTR = w!("PomDesk.Box.1");
+pub const FILE_OWNER: PCWSTR = w!("PomDesk.FileOperation.1");
 pub const BACKUP_FAILED: u32 = WM_APP + 18;
 pub const REBIND: u32 = WM_APP + 1;
 pub const TRAY: u32 = WM_APP + 2;
@@ -39,6 +40,7 @@ pub const SETTINGS: u32 = WM_APP + 15;
 pub const JOB: u32 = WM_APP + 17;
 pub const UPGRADE: u32 = WM_APP + 19;
 pub const AGENT: u32 = WM_APP + 20;
+pub const SHELL_DONE: u32 = WM_APP + 21;
 pub const FILES: u32 = WM_APP + 16;
 pub const BARRIER: u32 = WM_APP + 13;
 pub const DESKTOP_COMMAND: u32 = WM_APP + 14;
@@ -145,11 +147,15 @@ pub unsafe fn icon() -> Result<HICON> {
 pub unsafe fn create_hub(title: &HSTRING) -> Result<HWND> {
     TASKBAR.set(RegisterWindowMessageW(w!("TaskbarCreated")));
     let inst = module()?;
-    for class in [CONTROL, CARD] {
+    for (class, is_owner) in [(CONTROL, false), (CARD, false), (FILE_OWNER, true)] {
         let wc = WNDCLASSW {
             style: CS_DBLCLKS,
             hInstance: inst,
-            lpfnWndProc: Some(procedure),
+            lpfnWndProc: Some(if is_owner {
+                crate::file_menu::owner_proc
+            } else {
+                procedure
+            }),
             hIcon: icon()?,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             lpszClassName: class,
@@ -581,10 +587,7 @@ impl Drop for Panel {
 unsafe extern "system" fn procedure(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let hub = HUB.get();
     if h == hub {
-        if let Some(result) = crate::file_menu::forward(m, w, l) {
-            return result;
-        }
-        if (REBIND..=AGENT).contains(&m) {
+        if (REBIND..=SHELL_DONE).contains(&m) {
             DEFERRED.with(|queue| {
                 let mut q = queue.borrow_mut();
                 if !q

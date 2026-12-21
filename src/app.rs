@@ -46,6 +46,7 @@ const T_DROP: usize = 13;
 const T_FULLSCREEN: usize = 14;
 const T_MIDNIGHT: usize = 15;
 const T_FLASH: usize = 16;
+mod activity;
 mod agent;
 mod commands;
 mod flow;
@@ -54,6 +55,7 @@ mod interaction;
 mod quiet;
 mod render;
 mod session;
+mod shell;
 
 const T_TAB: usize = 9;
 #[path = "list_input.rs"]
@@ -73,6 +75,7 @@ pub struct Desk {
     categories: HashMap<(u64, usize), usize>,
     restore: HashMap<u64, PathBuf>,
     pending_edit: HashMap<u64, PathBuf>,
+    input_epoch: u64,
     cut: Vec<PathBuf>,
     notes: crate::notes::Notes,
     agent: agent::State,
@@ -196,6 +199,7 @@ impl Desk {
             categories: Default::default(),
             restore: Default::default(),
             pending_edit: Default::default(),
+            input_epoch: 0,
             cut: Vec::new(),
             notes: Default::default(),
             agent: Default::default(),
@@ -654,7 +658,7 @@ impl Desk {
                 return Ok(false);
             }
             host::AGENT => self.agent_dispatch(),
-            host::QUIT | WM_CLOSE => self.exit = true,
+            host::QUIT | WM_CLOSE => self.request_exit(),
             host::TRAY => match msg.lParam.0 as u32 {
                 WM_LBUTTONUP => self.edit_settings(None)?,
                 WM_RBUTTONUP | WM_CONTEXTMENU => {
@@ -673,6 +677,7 @@ impl Desk {
             host::MENU if self.lab => self.edit_settings(None)?,
             host::DESKTOP_COMMAND => self.desktop_command(msg.wParam.0)?,
             host::JOB => self.job_done()?,
+            host::SHELL_DONE => self.shell_done()?,
             host::UPGRADE => self.update_result()?,
             host::BACKUP_FAILED => self.report("配置已保存。备份目录不可写，请检查备份位置。"),
             WM_CLIPBOARDUPDATE => self.clipboard_changed()?,
@@ -744,7 +749,7 @@ impl Desk {
                         .values()
                         .map(|l| l.entries.len())
                         .sum::<usize>(),
-                    !self.catalog.idle(),self.settings.renderer
+                    !self.catalog.idle() || self.files.busy(),self.settings.renderer
                 );
             }
             host::SAVE_FAILED if self.lab => eprintln!("SAVE_FAILED 无法保存布局"),

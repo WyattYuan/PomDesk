@@ -43,10 +43,14 @@ impl Desk {
         if paths.is_empty() {
             return Ok(());
         }
-        let origins = match crate::transfer::Origins::capture(&paths).and_then(|ids| {
-            self.panels[&id].files().verify_selection(&paths)?;
-            Ok(ids)
-        }) {
+        if self
+            .files
+            .overlaps(&activity::Scope::paths(paths.iter().map(PathBuf::as_path)))
+        {
+            self.report(shell::IN_USE);
+            return Ok(());
+        }
+        let origins = match self.panels[&id].files().selection_origins(&paths) {
             Ok(ids) => ids,
             Err(e) => {
                 self.report(&format!("无法核对拖放源。{e}"));
@@ -502,10 +506,16 @@ impl Desk {
                         ..
                     }) = self.end_capture()
                     {
-                        if let Err(e) = origins.verify(&paths) {
+                        let scope = activity::Scope::paths(paths.iter().map(PathBuf::as_path));
+                        if self.files.overlaps(&scope) {
+                            self.report(shell::IN_USE);
+                        } else if let Err(e) = origins.verify(&paths) {
                             self.report(&format!("拖动期间文件已更换。{e}"));
-                        } else if let Err(e) = crate::ole::drag_out(&paths, right) {
-                            self.report(&format!("无法开始系统拖放。{e}"));
+                        } else {
+                            match crate::ole::drag_out(&paths, right) {
+                                Ok(flight) => self.files.shell.track(scope, flight),
+                                Err(e) => self.report(&format!("无法开始系统拖放。{e}")),
+                            }
                         }
                         self.sync_catalog(true);
                     }
@@ -775,6 +785,24 @@ impl Desk {
         Ok(())
     }
     pub(super) unsafe fn input(&mut self, id: u64, msg: &MSG) -> Result<bool> {
+        if matches!(
+            msg.message,
+            WM_LBUTTONDOWN
+                | WM_RBUTTONDOWN
+                | WM_XBUTTONDOWN
+                | WM_KEYDOWN
+                | WM_SYSKEYDOWN
+                | WM_MOUSEWHEEL
+        ) {
+            self.input_epoch = self.input_epoch.wrapping_add(1);
+            // A new user action takes precedence over delayed folder editing,
+            // including the interval between creation and the catalog refresh.
+            for (id, path) in self.pending_edit.drain() {
+                if self.restore.get(&id) == Some(&path) {
+                    self.restore.remove(&id);
+                }
+            }
+        }
         let loc = Point::new(
             msg.lParam.0 as i16 as i32,
             (msg.lParam.0 >> 16) as i16 as i32,

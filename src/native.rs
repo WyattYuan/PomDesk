@@ -80,6 +80,7 @@ pub struct FileView {
     list: Cell<HIMAGELIST>,
     edit: RefCell<Option<Edit>>,
     selection: RefCell<Selection>,
+    checking: RefCell<Option<selection::Check>>,
     restoring: Cell<bool>,
 }
 unsafe fn send(h: HWND, m: u32, w: usize, l: isize) -> isize {
@@ -89,6 +90,7 @@ const FILE_AT: u32 = WM_APP + 0x5d0;
 const SLOT_OF: u32 = FILE_AT + 1;
 const COLUMN_SHIFT: u32 = SLOT_OF + 1;
 const ROW_SHIFT: u32 = COLUMN_SHIFT + 1;
+const CHECKED: u32 = ROW_SHIFT + 1;
 
 pub unsafe fn hit(h: HWND, p: Point) -> Option<usize> {
     let index = send(h, FILE_AT, p.x as usize, p.y as isize);
@@ -541,7 +543,7 @@ impl FileView {
         self.reveal(slot);
         true
     }
-    pub unsafe fn edit_label(&self, index: usize) {
+    pub unsafe fn edit_label(&self, index: usize, folder: bool) {
         if self.read_only.get() {
             return;
         }
@@ -550,19 +552,17 @@ impl FileView {
             let _ = SetFocus(Some(self.hwnd()));
             self.reveal(slot);
             let edit = HWND(send(self.hwnd(), LVM_EDITLABELW, slot, 0) as _);
-            if !edit.is_invalid() {
+            if !edit.is_invalid() && !folder {
                 let path = self.edit.borrow().as_ref().map(|edit| edit.path.clone());
                 if let Some(path) = path {
-                    if !path.is_dir() {
-                        let label = filename(&path);
-                        let end = std::path::Path::new(&label)
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or(&label)
-                            .encode_utf16()
-                            .count();
-                        send(edit, 0xb1, 0, end as isize); // EM_SETSEL
-                    }
+                    let label = filename(&path);
+                    let end = std::path::Path::new(&label)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&label)
+                        .encode_utf16()
+                        .count();
+                    send(edit, 0xb1, 0, end as isize); // EM_SETSEL
                 }
             }
         }
@@ -791,9 +791,6 @@ impl FileView {
             || (old.columns != metrics.columns
                 && (metrics.compact || !self.sections.borrow().is_empty()))
             || old.compact != metrics.compact;
-        if (rebuilt || page_changed) && !switched {
-            self.recheck();
-        }
         let selection = if changed && !switched {
             let selected = self
                 .paths_at(&self.selected())
@@ -825,6 +822,9 @@ impl FileView {
             data.projection = Projection::new(files.len(), metrics, &self.sections.borrow());
             data.images.clear();
             data.hit_labels.get_mut().clear();
+        }
+        if (rebuilt || page_changed) && !switched {
+            self.recheck();
         }
         let labels_changed = self.data.borrow().labels != style.labels;
         self.data.borrow_mut().labels = style.labels;

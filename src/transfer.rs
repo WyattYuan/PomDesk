@@ -48,7 +48,7 @@ pub struct Request {
 
 /// A short-lived identity snapshot for the interval between selection and
 /// asynchronous dispatch. No open handles are carried across the UI boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Origins {
     sources: HashMap<PathBuf, (Identity, Identity)>,
     directories: HashMap<PathBuf, Identity>,
@@ -56,10 +56,7 @@ pub struct Origins {
 
 impl Origins {
     pub fn capture(paths: &[PathBuf]) -> io::Result<Self> {
-        let mut origins = Self {
-            sources: HashMap::new(),
-            directories: HashMap::new(),
-        };
+        let mut origins = Self::default();
         origins.capture_sources(paths)?;
         Ok(origins)
     }
@@ -95,6 +92,21 @@ impl Origins {
         Ok(())
     }
 
+    /// Preserve the original source and parent IDs across multiple selection
+    /// batches. Never recapture a replacement at the time of dispatch.
+    pub(crate) fn include_selected(&mut self, path: &Path, original: &Self) -> io::Result<()> {
+        let ids = original
+            .sources
+            .get(path)
+            .ok_or_else(|| io::Error::other("找不到原始选择记录。"))?;
+        self.sources.insert(path.to_owned(), *ids);
+        Ok(())
+    }
+
+    pub(crate) fn parent_matches(&self, path: &Path, parent: Identity) -> bool {
+        self.sources.get(path).is_some_and(|pair| pair.0 == parent)
+    }
+
     /// The worker held the desktop directory while reading the file IDs.
     /// No need to reopen every item on the UI thread. The transfer worker
     /// locks both paths and checks both identities again in start().
@@ -111,11 +123,19 @@ impl Origins {
 
     pub fn pin_directory(&mut self, path: &Path) -> io::Result<()> {
         let id = Directory::lock(path, false)?.id();
+        self.expect_directory(path, id)
+    }
+
+    pub(crate) fn expect_directory(&mut self, path: &Path, id: Identity) -> io::Result<()> {
         let original = self.directories.entry(path.to_owned()).or_insert(id);
         if *original != id {
             return Err(io::Error::other("预览后目标目录已替换，请重新预览"));
         }
         Ok(())
+    }
+
+    pub(crate) fn has_directory(&self, path: &Path) -> bool {
+        self.directories.contains_key(path)
     }
 }
 
@@ -245,6 +265,7 @@ fn choose(
     Ok(false)
 }
 
+#[cfg(test)]
 pub fn execute(
     journal: &Path,
     requests: &[Request],

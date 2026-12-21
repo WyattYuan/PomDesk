@@ -3,7 +3,9 @@
 //! For target-owned moves, both the returned effect and the Shell performed
 //! effect stay NONE. A source must never delete a file on our behalf. Outbound
 //! drags similarly leave any file operations to the receiving application.
+mod outbound;
 use crate::transfer::{Action, Origins};
+pub use outbound::Flight;
 use std::{
     cell::RefCell,
     mem::size_of,
@@ -275,7 +277,7 @@ impl Offer {
     }
 }
 
-#[implement(IDropTarget)]
+#[implement(IDropTarget, Agile = false)]
 struct Target {
     hwnd: HWND,
     offer: RefCell<Option<Rc<Offer>>>,
@@ -427,10 +429,7 @@ impl IDropSource_Impl for Source_Impl {
     }
 }
 
-/// # Safety
-/// Call on the OLE-initialized thread after releasing mouse capture. DoDragDrop
-/// runs a nested message loop, so no UI state borrow may span this call.
-pub unsafe fn drag_out(paths: &[PathBuf], right: bool) -> Result<()> {
+unsafe fn outbound_data(paths: &[PathBuf]) -> Result<(IDataObject, DROPEFFECT, Flight)> {
     if paths.is_empty() || paths.iter().any(|path| !path.is_absolute()) {
         return Err(E_INVALIDARG.into());
     }
@@ -441,9 +440,19 @@ pub unsafe fn drag_out(paths: &[PathBuf], right: bool) -> Result<()> {
         return Err(E_INVALIDARG.into());
     }
     let data: IDataObject = items.BindToHandler(None, &BHID_DataObject)?;
+    let (data, flight) = outbound::wrap(data);
+    Ok((data, allowed, flight))
+}
+
+/// # Safety
+/// Call on the OLE-initialized thread after releasing mouse capture. DoDragDrop
+/// runs a nested message loop, so no UI state borrow may span this call.
+pub unsafe fn drag_out(paths: &[PathBuf], right: bool) -> Result<Flight> {
+    let (data, allowed, flight) = outbound_data(paths)?;
     let source: IDropSource = Source { right }.into();
     let mut result = DROPEFFECT_NONE;
-    DoDragDrop(&data, &source, allowed, &mut result).ok()
+    DoDragDrop(&data, &source, allowed, &mut result).ok()?;
+    Ok(flight)
 }
 #[cfg(test)]
 mod tests {
@@ -494,6 +503,108 @@ mod tests {
             .action(Action::Move),
             Some(Action::Copy)
         );
+    }
+
+    #[test]
+    fn explorer_can_finish_a_copy_after_drag_returns() {
+        use windows::{core::Interface, Win32::UI::Shell::IDataObjectAsyncCapability};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("outbound.txt");
+        fs::write(&file, b"source").unwrap();
+        unsafe {
+            OleInitialize(None).unwrap();
+            let (data, allowed, flight) = outbound_data(std::slice::from_ref(&file)).unwrap();
+            assert!(!flight.active());
+            assert_ne!(allowed & DROPEFFECT_COPY, DROPEFFECT_NONE);
+            let target = data.cast::<IDataObjectAsyncCapability>().unwrap();
+            assert!(target.GetAsyncMode().unwrap().as_bool());
+            target.StartOperation(None).unwrap();
+            drop(data);
+            assert!(flight.active());
+            assert!(target.InOperation().unwrap().as_bool());
+            let delayed = target.cast::<IDataObject>().unwrap();
+            assert_eq!(
+                fs::canonicalize(&paths(&delayed).unwrap()[0]).unwrap(),
+                fs::canonicalize(&file).unwrap()
+            );
+            drop(delayed);
+            target.EndOperation(S_OK, None, DROPEFFECT_COPY.0).unwrap();
+            assert!(!flight.active());
+            assert!(!target.InOperation().unwrap().as_bool());
+            drop(target);
+            OleUninitialize();
+        }
+        assert_eq!(fs::read(file).unwrap(), b"source");
+    }
+
+    #[test]
+    #[ignore = "runs the Windows Shell copy engine on temporary files"]
+    fn shell_folder_copies_while_source_dispatches_messages() {
+        use windows::{
+            core::Interface,
+            Win32::UI::{
+                Shell::{
+                    BHID_SFUIObject, IDataObjectAsyncCapability, IShellItem,
+                    SHCreateItemFromParsingName,
+                },
+                WindowsAndMessaging::*,
+            },
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("destination");
+        fs::create_dir(&dest).unwrap();
+        let file = dir.path().join("source.bin");
+        let bytes = vec![0x5a; 16 * 1024 * 1024];
+        fs::write(&file, &bytes).unwrap();
+        unsafe {
+            OleInitialize(None).unwrap();
+            {
+                let folder: IShellItem =
+                    SHCreateItemFromParsingName(&HSTRING::from(dest.as_os_str()), None).unwrap();
+                let receiver: IDropTarget = folder.BindToHandler(None, &BHID_SFUIObject).unwrap();
+                let (data, _, flight) = outbound_data(std::slice::from_ref(&file)).unwrap();
+                let state = data.cast::<IDataObjectAsyncCapability>().unwrap();
+                let mut effect = DROPEFFECT_COPY;
+                let pt = POINTL::default();
+                receiver
+                    .DragEnter(&data, MK_LBUTTON | MK_CONTROL, pt, &mut effect)
+                    .unwrap();
+                assert_eq!(effect, DROPEFFECT_COPY);
+                receiver.Drop(&data, MK_CONTROL, pt, &mut effect).unwrap();
+                assert!(state.InOperation().unwrap().as_bool());
+                assert!(flight.active());
+                assert!(
+                    !dest.join("source.bin").exists(),
+                    "Drop waited for the copy"
+                );
+                let lifetime = data.downgrade().unwrap();
+                drop(state);
+                drop(receiver);
+                drop(data);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                let mut msg = MSG::default();
+                let mut dispatched = 0;
+                while lifetime.upgrade().is_some() || !dest.join("source.bin").exists() {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "count={dispatched} target={:?}",
+                        fs::metadata(dest.join("source.bin")).map(|m| m.len())
+                    );
+                    if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&msg);
+                        dispatched += 1;
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                }
+                println!("Messages dispatched during Shell copy: {dispatched}");
+                assert!(dispatched > 0);
+                assert!(!flight.active());
+                assert_eq!(fs::read(dest.join("source.bin")).unwrap(), bytes);
+                assert_eq!(fs::read(file).unwrap(), bytes);
+            }
+            OleUninitialize();
+        }
     }
 
     #[test]

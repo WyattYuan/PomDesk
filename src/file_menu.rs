@@ -7,7 +7,12 @@ use windows::{
     core::*,
     Win32::{
         Foundation::*,
-        System::Com::*,
+        System::{
+            Com::*,
+            DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber},
+            Ole::OleFlushClipboard,
+            Threading::GetCurrentThreadId,
+        },
         UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
 };
@@ -19,7 +24,16 @@ thread_local! {
     static ACTIVE:RefCell<Option<IContextMenu>>=const{RefCell::new(None)};
 }
 
-pub unsafe fn forward(m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+// This window and the handler it forwards to always live on the same STA.
+// Shell dialogs can disable their owner without disabling the desktop hub.
+pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_CLOSE {
+        return LRESULT(0);
+    }
+    forward(m, w, l).unwrap_or_else(|| DefWindowProcW(h, m, w, l))
+}
+
+unsafe fn forward(m: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     match m {
         WM_INITMENUPOPUP | WM_MENUCHAR => {}
         WM_DRAWITEM | WM_MEASUREITEM if w.0 == 0 => {}
@@ -158,11 +172,27 @@ impl Menu {
         self.handler.InvokeCommand((&raw const info).cast())
     }
 }
+fn operation_flags(permanent: bool, delete: bool) -> FILEOPERATION_FLAGS {
+    // Unit tests operate on disposable fixtures only. Do not add entries to
+    // the user's Explorer undo history, recycle bin or show any dialogs.
+    if cfg!(test) {
+        return FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOFX_NOCOPYHOOKS;
+    }
+    if permanent {
+        FILEOPERATION_FLAGS(0)
+    } else if delete {
+        FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD
+    } else {
+        FOF_ALLOWUNDO | FOFX_ADDUNDORECORD
+    }
+}
+
 pub unsafe fn rename(
     owner: HWND,
     path: &Path,
     next: String,
-    verify: impl FnOnce() -> bool,
+    isolated: bool,
+    verify: impl FnOnce() -> Result<()>,
 ) -> Result<Option<PathBuf>> {
     let name = path
         .file_name()
@@ -183,11 +213,15 @@ pub unsafe fn rename(
     }
     let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
     op.SetOwnerWindow(owner)?;
-    op.SetOperationFlags(FOF_ALLOWUNDO | FOFX_ADDUNDORECORD)?;
+    // Hidden --lab profiles disappear at the end of the run. Never leave
+    // their sample paths in the interactive Explorer undo stack.
+    op.SetOperationFlags(if isolated && !cfg!(test) {
+        FOF_SILENT | FOF_NOERRORUI | FOFX_NOCOPYHOOKS
+    } else {
+        operation_flags(false, false)
+    })?;
     op.RenameItem(&item, &HSTRING::from(&next), None)?;
-    if !verify() {
-        return Ok(None);
-    }
+    verify()?;
     op.PerformOperations()?;
     let renamed = path.with_file_name(next);
     if op.GetAnyOperationsAborted()?.as_bool() || std::fs::symlink_metadata(&renamed).is_err() {
@@ -227,25 +261,35 @@ pub unsafe fn show(
     owner: HWND,
     paths: &[PathBuf],
     p: Point,
-    verify: impl FnOnce() -> bool,
+    extended: bool,
+    verify: impl FnOnce() -> Result<()>,
 ) -> Result<Outcome> {
     let path = paths.first().ok_or(Error::from(E_INVALIDARG))?;
-    let menu = Menu::load(paths, GetKeyState(VK_SHIFT.0 as i32) < 0)?;
+    let menu = Menu::load(paths, extended)?;
     let Some(offset) = menu.choose(owner, p) else {
         return Ok(Outcome::Cancelled);
     };
     let verb = menu.verb(offset);
     // Menu tracking can run an arbitrarily long modal loop.
-    if !verify() {
-        return Ok(Outcome::Cancelled);
-    }
     if verb.eq_ignore_ascii_case("rename") {
+        verify()?;
         return Ok(Outcome::Rename);
     }
     let dir = path.parent().unwrap_or(path);
     let stamp = || std::fs::metadata(dir).and_then(|m| m.modified()).ok();
     let before = stamp();
-    match menu.invoke(owner, p, offset, dir) {
+    verify()?;
+    let sequence = GetClipboardSequenceNumber();
+    let result = menu.invoke(owner, p, offset, dir);
+    // A Shell extension may leave delayed clipboard data owned by this
+    // STA. Materialize it before the worker takes on a slow unrelated job.
+    if GetClipboardSequenceNumber() != sequence
+        && GetClipboardOwner()
+            .is_ok_and(|h| GetWindowThreadProcessId(h, None) == GetCurrentThreadId())
+    {
+        let _ = OleFlushClipboard();
+    }
+    match result {
         Err(e) if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Ok(Outcome::Cancelled),
         result => result.map(|_| Outcome::Invoked {
             changed: before != stamp(),
@@ -257,7 +301,7 @@ pub unsafe fn delete(
     owner: HWND,
     paths: &[PathBuf],
     permanent: bool,
-    verify: impl FnOnce() -> bool,
+    verify: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     if paths.is_empty() {
         return Ok(());
@@ -265,16 +309,9 @@ pub unsafe fn delete(
     let selection = items(paths)?;
     let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
     op.SetOwnerWindow(owner)?;
-    let flags = if permanent {
-        FILEOPERATION_FLAGS(0)
-    } else {
-        FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD
-    };
-    op.SetOperationFlags(flags)?;
+    op.SetOperationFlags(operation_flags(permanent, true))?;
     op.DeleteItems(&selection)?;
-    if !verify() {
-        return Ok(());
-    }
+    verify()?;
     op.PerformOperations()
 }
 pub unsafe fn reveal(path: &Path) -> Result<()> {

@@ -1,7 +1,7 @@
 //! Route control notifications back through the main loop. Never enter Shell COM from WM_NOTIFY.
-use super::*;
+use super::{shell::Work, *};
 use crate::{
-    file_menu::{self, Outcome},
+    file_menu,
     native::{self, Event},
 };
 
@@ -44,45 +44,15 @@ impl Desk {
         }
         list.paths_at(&indices)
     }
-    unsafe fn confirm_selection(&self, id: u64, paths: &[PathBuf]) -> bool {
-        match self.panels[&id].files().verify_selection(paths) {
-            Ok(()) => true,
-            Err(e) => {
-                self.report(&e.to_string());
-                false
-            }
-        }
-    }
-    unsafe fn confirm_edit(&self, id: u64, proof: &native::Edit) -> bool {
-        if let Err(e) = proof.verify() {
-            self.panels[&id].files().clear();
-            self.report(&e.to_string());
-            return false;
-        }
-        true
-    }
-    fn removed_items(&mut self, paths: &[PathBuf]) -> bool {
-        // Shell operations can be cancelled partway through a selection.
-        let missing: HashSet<_> = paths
-            .iter()
-            .filter(|path| {
-                std::fs::symlink_metadata(path)
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            })
-            .filter_map(|path| lexical_path_key(path))
-            .collect();
-        if missing.is_empty() {
-            return false;
-        }
-        if remove_references(&mut self.layout, &missing) {
+    pub(super) fn removed_items(&mut self, missing: &HashSet<String>) {
+        if remove_references(&mut self.layout, missing) {
             self.writer.save(&self.layout, &self.settings);
         }
         for old in &mut self.undo {
-            remove_references(&mut old.layout, &missing);
+            remove_references(&mut old.layout, missing);
         }
-        true
     }
-    fn renamed_item(&mut self, path: &Path, to: &Path) {
+    pub(super) fn renamed_item(&mut self, path: &Path, to: &Path) {
         let mut changed = self.layout.update_file(path, Some(to));
         for t in self.layout.groups.iter_mut().flat_map(|g| &mut g.tabs) {
             if let Some(count) = t.order.opens.remove(path) {
@@ -102,7 +72,7 @@ impl Desk {
         }
         self.sync_catalog(true);
     }
-    unsafe fn rename_item(&mut self, id: u64, proof: native::Edit, mut name: String) -> Result<()> {
+    unsafe fn rename_item(&mut self, proof: native::Edit, mut name: String) -> Result<()> {
         let path = &proof.path;
         // The in-place editor hides shortcut extensions, just like the icon caption.
         if let Some(ext) = path
@@ -118,20 +88,14 @@ impl Desk {
                 name.push_str(ext);
             }
         }
-        if !self.permitted(path) || !self.confirm_edit(id, &proof) {
-            return Ok(());
+        if self.permitted(path) {
+            self.shell_work(Work::Rename {
+                edit: proof,
+                name,
+                isolated: self.isolated,
+            });
         }
-        match file_menu::rename(self.hub, path, name, || self.confirm_edit(id, &proof)) {
-            Ok(Some(next)) => {
-                self.panels[&id].files().clear();
-                self.mark_shell_change();
-                self.renamed_item(path, &next);
-            }
-            Ok(None) => {}
-            Err(err) if self.isolated => return Err(err),
-            Err(err) => ui::message(self.hub, &format!("无法重命名。{err}")),
-        }
-        self.paint(None)
+        Ok(())
     }
     pub(super) unsafe fn start_edit(&mut self, id: u64, index: usize) -> Result<()> {
         if self.recent_page(id) {
@@ -140,11 +104,26 @@ impl Desk {
         let Some(path) = self.path(id, index) else {
             return Ok(());
         };
+        if self
+            .files
+            .overlaps(&activity::Scope::paths([path.as_path()]))
+        {
+            self.report(shell::IN_USE);
+            return Ok(());
+        }
+        let folder = path
+            .parent()
+            .and_then(|dir| self.catalog.lists.get(dir))
+            .is_some_and(|list| {
+                list.entries
+                    .iter()
+                    .any(|item| item.path == path && item.folder)
+            });
         let files = self.panels[&id].files();
         if self.display_settings().style(id).labels {
-            if self.confirm_selection(id, std::slice::from_ref(&path)) {
-                files.edit_label(index);
-            }
+            // LVN_BEGINLABELEDIT binds the original proof. The worker verifies
+            // it before preparing the rename and again just before execution.
+            files.edit_label(index, folder);
         } else if !self.isolated {
             let proof = match files.edit_proof(path) {
                 Ok(edit) => edit,
@@ -156,10 +135,8 @@ impl Desk {
                     return Ok(());
                 }
             };
-            if let Some(name) =
-                ui::ask_filename(self.hub, &view::filename(&proof.path), proof.path.is_dir())
-            {
-                return self.rename_item(id, proof, name);
+            if let Some(name) = ui::ask_filename(self.hub, &view::filename(&proof.path), folder) {
+                return self.rename_item(proof, name);
             }
         }
         Ok(())
@@ -180,9 +157,7 @@ impl Desk {
             };
             match ui::recent_menu(self.hub, point, self.panels[&id].dpi as u32, self.dark())? {
                 Some(Action::Location) => {
-                    if let Err(e) = file_menu::reveal(&path) {
-                        self.report(&format!("无法打开所在位置。{e}"));
-                    }
+                    self.shell_work(Work::Reveal(path));
                 }
                 Some(Action::Forget) => {
                     if let Some(folder) = self.catalog.recent.as_ref() {
@@ -204,21 +179,9 @@ impl Desk {
             }
             return Ok(());
         }
-        if !self.confirm_selection(id, &paths) {
-            return Ok(());
-        }
-        match file_menu::show(self.hub, &paths, point, || {
-            self.confirm_selection(id, &paths)
-        }) {
-            Ok(Outcome::Rename) if paths.len() == 1 => return self.start_edit(id, index),
-            Ok(Outcome::Invoked { changed }) => {
-                if self.removed_items(&paths) || changed {
-                    self.mark_shell_change();
-                    self.sync_catalog(true);
-                }
-            }
-            Err(e) => ui::message(self.hub, &format!("无法完成系统菜单操作。{e}")),
-            _ => {}
+        match self.panels[&id].files().selection_origins(&paths) {
+            Ok(origins) => self.shell_work(Work::Menu(id, paths, origins, point, key(VK_SHIFT))),
+            Err(e) => self.report(&e.to_string()),
         }
         self.hover = None;
         self.loaded();
@@ -247,7 +210,7 @@ impl Desk {
                     Event::SelectionError(message) => self.report(&message),
                     Event::Rename(proof, name) => {
                         if !self.recent_page(id) {
-                            self.rename_item(id, proof, name)?;
+                            self.rename_item(proof, name)?;
                         }
                     }
                     Event::Menu(p) => {
@@ -298,7 +261,7 @@ impl Desk {
             if self.above.is_some() {
                 self.toggle_above()?;
             }
-            ui::open(self.hub, &path)
+            self.shell_work(Work::Open(path));
         }
         Ok(())
     }
@@ -328,40 +291,29 @@ impl Desk {
         if !self.permitted(&dir) {
             return;
         }
-        for n in 1..10000 {
-            let path = dir.join(if n == 1 {
-                "新建文件夹".to_owned()
-            } else {
-                format!("新建文件夹 ({n})")
-            });
-            match std::fs::create_dir(&path) {
-                Ok(()) => {
-                    self.mark_shell_change();
-                    self.categories.remove(&(id, index));
-                    if let Some(tab) = self
-                        .layout
-                        .group_mut(id)
-                        .and_then(|g| g.tabs.get_mut(index))
-                    {
-                        let order = &mut tab.order;
-                        // A newly created folder belongs to the first date group (today).
-                        if order.dates && order.collapsed & 1 != 0 {
-                            order.collapsed &= !1;
-                            self.writer.save(&self.layout, &self.settings);
-                        }
-                    }
-                    self.pending_edit.insert(id, path.clone());
-                    self.restore.insert(id, path);
-                    self.sync_catalog(true);
-                    return;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => {
-                    self.report(&format!("无法新建文件夹。{e}"));
-                    return;
-                }
-            }
+        let expected = self.catalog.lists.get(&dir).and_then(|list| list.directory);
+        self.shell_work(Work::NewFolder {
+            id,
+            tab: index,
+            dir,
+            expected,
+            epoch: self.input_epoch,
+        });
+    }
+    pub(super) fn folder_created(&mut self, id: u64, index: usize, path: PathBuf) {
+        if !self.layout.group(id).is_some_and(|g| g.active == index)
+            || self.directory(id, index).as_deref() != path.parent()
+        {
+            return;
         }
+        self.categories.remove(&(id, index));
+        let order = &mut self.layout.group_mut(id).unwrap().tabs[index].order;
+        if order.dates && order.collapsed & 1 != 0 {
+            order.collapsed &= !1;
+            self.writer.save(&self.layout, &self.settings);
+        }
+        self.pending_edit.insert(id, path.clone());
+        self.restore.insert(id, path);
     }
     pub(super) unsafe fn file_keys(&mut self, id: u64, msg: &MSG) -> Result<bool> {
         let keycode = VIRTUAL_KEY(msg.wParam.0 as u16);
@@ -388,9 +340,7 @@ impl Desk {
                         paths.extend(files.focused().and_then(|i| self.path(id, i)));
                     }
                     if !paths.is_empty() {
-                        if let Err(e) = file_menu::properties(self.hub, &paths, host::cursor()) {
-                            self.report(&format!("无法打开属性。{e}"));
-                        }
+                        self.shell_work(Work::Properties(paths, host::cursor()));
                     }
                 }
             }
@@ -425,11 +375,28 @@ impl Desk {
             VK_X if ctrl && recent => {}
             VK_C | VK_X if ctrl && !self.lab => {
                 let paths = selection();
-                if !paths.is_empty() && (keycode != VK_X || self.confirm_selection(id, &paths)) {
+                if !paths.is_empty() && !repeated {
                     let copied = if shift && keycode == VK_C {
                         crate::clipboard::copy_paths(self.hub, &paths)
                     } else {
-                        crate::clipboard::copy(&paths, keycode == VK_X)
+                        let cut = if keycode == VK_X {
+                            if self.files.overlaps(&activity::Scope::paths(
+                                paths.iter().map(PathBuf::as_path),
+                            )) {
+                                self.report(shell::IN_USE);
+                                return Ok(true);
+                            }
+                            match files.selection_origins(&paths) {
+                                Ok(ids) => Some(ids),
+                                Err(e) => {
+                                    self.report(&e.to_string());
+                                    return Ok(true);
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        crate::clipboard::copy(&paths, cut)
                     };
                     if let Err(e) = copied {
                         self.report(&format!("无法操作剪贴板。{e}"));
@@ -439,20 +406,11 @@ impl Desk {
             }
             VK_DELETE if !recent && !self.lab && !repeated => {
                 let paths = selection();
-                if !paths.is_empty() && self.confirm_selection(id, &paths) {
-                    if let Err(e) = file_menu::delete(self.hub, &paths, shift, || {
-                        self.confirm_selection(id, &paths)
-                    }) {
-                        if e.code() != HRESULT::from_win32(ERROR_CANCELLED.0) {
-                            self.report(&format!("无法删除所选项目。{e}"));
-                        }
+                if !paths.is_empty() {
+                    match files.selection_origins(&paths) {
+                        Ok(ids) => self.shell_work(Work::Delete(paths, ids, shift)),
+                        Err(e) => self.report(&e.to_string()),
                     }
-                    if self.removed_items(&paths) {
-                        self.panels[&id].files().clear();
-                        self.mark_shell_change();
-                    }
-                    self.sync_catalog(true);
-                    self.request_render();
                 }
             }
             VK_APPS | VK_F10 if keycode == VK_APPS || shift => {

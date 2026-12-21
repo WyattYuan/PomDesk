@@ -22,6 +22,7 @@ use windows::{
 
 pub struct Listing {
     pub entries: Vec<crate::assets::Record>,
+    pub directory: Option<crate::transfer::Identity>,
     pub revision: u64,
     pub failed: bool,
     pub loading: bool,
@@ -110,6 +111,7 @@ impl Catalog {
         self.clock += 1;
         let entry = self.lists.entry(path.clone()).or_insert_with(|| Listing {
             entries: vec![],
+            directory: None,
             revision: 0,
             failed: false,
             loading: false,
@@ -246,6 +248,7 @@ impl Catalog {
                 Ready::Listing {
                     path,
                     token,
+                    directory,
                     result,
                 } => {
                     let Some(list) = self.lists.get_mut(&path).filter(|s| s.token == token) else {
@@ -256,6 +259,7 @@ impl Catalog {
                     availability_changed |= list.revision == 0 || list.failed != result.is_err();
                     reconnected |= list.failed && result.is_ok();
                     list.failed = result.is_err();
+                    list.directory = directory;
                     list.entries = result.unwrap_or_default();
                     list.revision = token;
                 }

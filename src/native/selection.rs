@@ -4,7 +4,7 @@ use super::*;
 use crate::transfer::Origins;
 use std::{
     io,
-    sync::{Arc, OnceLock},
+    sync::{mpsc, Arc, OnceLock},
 };
 
 type Snapshot = Arc<OnceLock<io::Result<Origins>>>;
@@ -13,9 +13,9 @@ fn changed() -> io::Error {
     io::Error::other("文件或所在目录已更换，或无法确认原项目。已取消操作，请重新选择。")
 }
 
-fn verify(snapshot: &Snapshot, paths: &[PathBuf]) -> io::Result<()> {
+fn ready(snapshot: &Snapshot) -> io::Result<&Origins> {
     match snapshot.get() {
-        Some(Ok(origins)) => origins.verify(paths).map_err(|_| changed()),
+        Some(Ok(origins)) => Ok(origins),
         Some(Err(_)) => Err(changed()),
         None => Err(io::Error::new(
             io::ErrorKind::WouldBlock,
@@ -28,13 +28,7 @@ fn verify(snapshot: &Snapshot, paths: &[PathBuf]) -> io::Result<()> {
 // the edit control. The delayed Shell operation must keep the original proof.
 pub struct Edit {
     pub path: PathBuf,
-    snapshot: Snapshot,
-}
-
-impl Edit {
-    pub fn verify(&self) -> io::Result<()> {
-        verify(&self.snapshot, std::slice::from_ref(&self.path))
-    }
+    pub origins: Origins,
 }
 
 #[derive(Default, Clone)]
@@ -42,7 +36,22 @@ pub(super) struct Selection {
     bound: HashMap<PathBuf, Snapshot>,
 }
 
+pub(super) struct Check {
+    result: mpsc::Receiver<Option<Selection>>,
+    repeat: bool,
+}
+
 impl Selection {
+    fn same_bindings(&self, other: &Self) -> bool {
+        self.bound.len() == other.bound.len()
+            && self.bound.iter().all(|(path, snapshot)| {
+                other
+                    .bound
+                    .get(path)
+                    .is_some_and(|v| Arc::ptr_eq(snapshot, v))
+            })
+    }
+
     fn include(&mut self, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
@@ -91,32 +100,31 @@ impl Selection {
         }
     }
 
-    fn verify(&self, paths: &[PathBuf]) -> io::Result<()> {
-        // One verification per batch so shared parent directories are opened
-        // once, even when many entries were added by one Shift click.
-        let mut batches = HashMap::new();
+    fn origins(&self, paths: &[PathBuf]) -> io::Result<Origins> {
+        let mut origins = Origins::default();
         for path in paths {
             let snapshot = self.bound.get(path).ok_or_else(changed)?;
-            let (_, subset) = batches
-                .entry(Arc::as_ptr(snapshot))
-                .or_insert_with(|| (snapshot, Vec::new()));
-            subset.push(path.clone());
+            origins.include_selected(path, ready(snapshot)?)?;
         }
-        for (snapshot, subset) in batches.into_values() {
-            verify(snapshot, &subset)?;
-        }
-        Ok(())
+        Ok(origins)
     }
 
     pub(super) fn edit(&self, path: PathBuf) -> io::Result<Edit> {
-        let snapshot = self.bound.get(&path).ok_or_else(changed)?.clone();
-        let edit = Edit { path, snapshot };
-        edit.verify()?;
-        Ok(edit)
+        let origins = self.origins(std::slice::from_ref(&path))?;
+        Ok(Edit { path, origins })
     }
 }
 
 impl FileView {
+    #[cfg(test)]
+    pub unsafe fn pump_selection_checks(&self) -> bool {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, Some(self.hwnd()), CHECKED, CHECKED, PM_REMOVE).as_bool() {
+            DispatchMessageW(&msg);
+        }
+        self.checking.borrow().is_some()
+    }
+
     pub(super) fn state_changed(&self, from: i32, to: i32, old: u32, new: u32) {
         let mask = LVIS_SELECTED.0 | LVIS_FOCUSED.0;
         if self.restoring.get() || self.read_only.get() || (old ^ new) & mask == 0 {
@@ -149,15 +157,8 @@ impl FileView {
         selection.include(added);
     }
 
-    pub unsafe fn verify_selection(&self, paths: &[PathBuf]) -> io::Result<()> {
-        let result = self.selection.borrow().verify(paths);
-        if result
-            .as_ref()
-            .is_err_and(|e| e.kind() != io::ErrorKind::WouldBlock)
-        {
-            self.clear();
-        }
-        result
+    pub fn selection_origins(&self, paths: &[PathBuf]) -> io::Result<Origins> {
+        self.selection.borrow().origins(paths)
     }
 
     pub fn edit_proof(&self, path: PathBuf) -> io::Result<Edit> {
@@ -165,16 +166,56 @@ impl FileView {
     }
 
     pub(super) unsafe fn recheck(&self) {
-        if self.read_only.get() {
+        // Catalog refreshes can arrive in bursts during a long transfer. Do
+        // not reopen selected files in the paint path. Coalesce each view's
+        // refreshes and ignore replies for a superseded selection.
+        if self.read_only.get() || self.selection.borrow().bound.is_empty() {
             return;
         }
-        let paths: Vec<_> = self.selection.borrow().bound.keys().cloned().collect();
-        if let Err(error) = self.verify_selection(&paths) {
-            if error.kind() != io::ErrorKind::WouldBlock {
+        let mut check = self.checking.borrow_mut();
+        if let Some(current) = check.as_mut() {
+            current.repeat = true;
+            return;
+        }
+        let selected = self.selection.borrow().clone();
+        let (tx, result) = mpsc::channel();
+        let hwnd = self.hwnd().0 as isize;
+        let started = std::thread::Builder::new()
+            .name("selection-check".into())
+            .spawn(move || {
+                let paths: Vec<_> = selected.bound.keys().cloned().collect();
+                let stale = selected
+                    .origins(&paths)
+                    .and_then(|ids| ids.verify(&paths))
+                    .is_err_and(|e| e.kind() != io::ErrorKind::WouldBlock);
+                if tx.send(stale.then_some(selected)).is_ok() {
+                    let _ = PostMessageW(Some(HWND(hwnd as _)), CHECKED, WPARAM(0), LPARAM(0));
+                }
+            });
+        if started.is_ok() {
+            *check = Some(Check {
+                result,
+                repeat: false,
+            });
+        }
+    }
+
+    pub(super) unsafe fn checked(&self) {
+        let Some(check) = self.checking.take() else {
+            return;
+        };
+        match check.result.try_recv() {
+            Ok(Some(old)) if old.same_bindings(&self.selection.borrow()) => {
                 self.edit.take();
                 send(self.hwnd(), LVM_CANCELEDITLABEL, 0, 0);
-                self.push(Event::SelectionError(error.to_string()));
+                self.clear();
+                self.push(Event::SelectionError(changed().to_string()));
             }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.checking.replace(Some(check));
+            }
+            _ if check.repeat => self.recheck(),
+            _ => {}
         }
     }
 
@@ -187,5 +228,45 @@ impl FileView {
             .borrow_mut()
             .bound
             .retain(|path, _| visible.contains(path));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn bulk_selection_keeps_original_ids_across_multiple_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<_> = (0..128)
+            .map(|i| dir.path().join(format!("file-{i}.txt")))
+            .collect();
+        for p in &paths {
+            std::fs::write(p, b"sample").unwrap();
+        }
+        let mut selection = Selection::default();
+        selection.include(paths[..64].to_owned());
+        selection.include(paths[64..].to_owned());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let ids = loop {
+            match selection.origins(&paths) {
+                Ok(ids) => break ids,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(2))
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        ids.verify(&paths).unwrap();
+        let old = selection.clone();
+        std::fs::rename(&paths[3], dir.path().join("saved")).unwrap();
+        std::fs::write(&paths[3], b"replacement").unwrap();
+        assert!(selection.origins(&paths).unwrap().verify(&paths).is_err());
+        assert!(old.same_bindings(&selection));
+        selection.bound.remove(&paths[3]);
+        selection.include(vec![paths[3].clone()]);
+        assert!(!old.same_bindings(&selection));
+        selection.origins(&paths).unwrap().verify(&paths).unwrap();
     }
 }

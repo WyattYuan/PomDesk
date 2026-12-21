@@ -600,6 +600,10 @@ pub(super) unsafe extern "system" fn subclass(
     let view = &*(address as *const FileView);
     let p = Point::new(l.0 as i16 as i32, (l.0 >> 16) as i16 as i32);
     match m {
+        CHECKED => {
+            view.checked();
+            return LRESULT(0);
+        }
         FILE_AT => {
             let index = view
                 .hit_slot(Point::new(w.0 as i32, l.0 as i32))

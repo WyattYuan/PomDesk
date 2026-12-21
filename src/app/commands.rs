@@ -85,7 +85,7 @@ impl Desk {
         let style = self.display_settings().style(id);
         let mut raise = None;
         match a {
-            Action::Quit => self.exit = true,
+            Action::Quit => self.request_exit(),
             Action::ArrangeDesktop => {
                 if let Err(error) = self.manage(crate::preferences::Management::ReorderDesktop) {
                     self.report(&error);
@@ -228,7 +228,7 @@ impl Desk {
                     if self.isolated {
                         println!("OPEN {}", path.display());
                     } else {
-                        ui::open(self.hub, &path);
+                        self.shell_work(shell::Work::Open(path));
                     }
                 }
             }
