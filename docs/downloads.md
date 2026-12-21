@@ -1,10 +1,10 @@
 # 下载与校验 · Downloads
 
-[GitHub Releases](https://github.com/WyattYuan/PomDesk/releases) · Windows 11 x64 · [1.0.12 release notes](releases/v1.0.12.md)
+[GitHub Releases](https://github.com/WyattYuan/PomDesk/releases) · Windows 11 x64 · [1.0.13 release notes](releases/v1.0.13.md)
 
 ## 中文
 
-从同一条正式发布记录下载所选附件和 `SHA256SUMS.txt`。GitHub 自动生成的 Source code 压缩包仅含源码。1.0.12 文件未签名，Windows 可能提示发布者未知。只使用可信来源。校验值用于发现损坏，无法证明发布者身份。
+从同一条正式发布记录下载所选附件和 `SHA256SUMS.txt`。GitHub 自动生成的 Source code 压缩包仅含源码。1.0.13 文件未签名，Windows 可能提示发布者未知。只使用可信来源。校验值用于发现损坏，无法证明发布者身份。
 
 | 文件 | 用途 |
 | --- | --- |

@@ -6,23 +6,27 @@ Use PowerShell 7 on Windows, the x64 MSVC build tools, Windows SDK and Rust via 
 ./build.ps1 -Check -WithDriver -Package
 ```
 
-This checks formatting, runs tests and Clippy for the host and CLI, Settings, and the standalone updater, and writes `PomDesk-v1.0.12-win-x64.zip` and `SHA256SUMS.txt` to `release/v1.0.12/`. The ZIP contains `PomDesk.exe`, `pomdesk-settings.exe`, `pomdesk-cli.exe`, `pomdesk-updater.exe`, `NOTICE.txt` and `LICENSE`. The drag-and-drop driver stays in the build tree. Add `-Offline` if dependencies are cached.
+This checks formatting, runs tests and Clippy for the host and CLI, Settings, and the standalone updater, and writes `PomDesk-v1.0.13-win-x64.zip` and `SHA256SUMS.txt` to `release/v1.0.13/`. The ZIP contains `PomDesk.exe`, `pomdesk-settings.exe`, `pomdesk-cli.exe`, `pomdesk-updater.exe`, `NOTICE.txt` and `LICENSE`. The drag-and-drop driver stays in the build tree. Add `-Offline` if dependencies are cached.
 
 For additional package checks, run the following in a test session. The mixed-DPI case needs two monitors at different scales.
 
 ```powershell
 python tools/third-party-notices.py --check
-python tools/check-cli.py release/v1.0.12
+python tools/check-cli.py release/v1.0.13
 ./tools/update-lab.ps1
 $env:CARGO_TARGET_DIR = (Resolve-Path './target/v0.2').Path
-$env:POMDESK_PACKAGE_DIR = (Resolve-Path './release/v1.0.12').Path
+cargo test --locked --bin PomDesk shell_folder_copies_while -- --ignored --nocapture
+cargo test --locked --bin PomDesk native_menu_cancels_on_private_desktop -- --ignored --nocapture
+$env:POMDESK_PACKAGE_DIR = (Resolve-Path './release/v1.0.13').Path
 cargo test --locked --test package -- --ignored --nocapture --test-threads=1
 ./tools/verify-rc.ps1
 ./tools/check-tab-spacing.ps1
 foreach ($case in 'recover','organize','performance') {
-    ./tools/check.ps1 -Test $case -Offscreen -Renderer d2d -BinDir release/v1.0.12 -OutDir "evidence/v1.0.12/$case"
+    ./tools/check.ps1 -Test $case -Offscreen -Renderer d2d -BinDir release/v1.0.13 -OutDir "evidence/v1.0.13/$case"
 }
 ```
+
+The regular host suite holds a file worker open while another box repaints and renames a sample file. The two additional Shell tests above use a temporary 16 MiB file and a private desktop for the context menu. They do not require a USB drive. To check the hardware path, use a disposable Windows profile and sample files on a removable drive. Drag from a box to Explorer, scroll and select in another box before the progress window closes, then compare the original and copied files. Repeat with cancellation and check that the source remains intact.
 
 For Settings checks, build a separate snapshot-enabled editor in `release/qa-v1/`. These checks use isolated sample profiles.
 
@@ -47,7 +51,7 @@ Use PowerShell 7.4+, Python 3.11+ and the tools above. The compiler helper downl
 
 ```powershell
 ./tools/get-inno.ps1
-./tools/build-release.ps1 -Compiler ./target/inno6/ISCC.exe -Tag v1.0.12
+./tools/build-release.ps1 -Compiler ./target/inno6/ISCC.exe -Tag v1.0.13
 ./tools/draft-release.ps1
 ```
 
@@ -57,13 +61,13 @@ The opt-in download test serves the actual files over loopback HTTP, checks SHA-
 
 The installer uses Inno Setup 6.7.4 with the built-in English messages and the [Simplified and Traditional Chinese translations](https://jrsoftware.org/files/istrans/) under `installer/lang/`. Their original credits and [Inno Setup license](../installer/lang/license.txt) are retained. The task names for unattended installation are `desktopicon`, `desktopmenu`, `startup` and `clipath`. Use `/MERGETASKS="startup,!desktopmenu"` to enable login startup and disable the menu. Silent installs skip the launch action.
 
-To exercise the installer without touching a user's installation, supply the extracted 1.0.11 portable ZIP with all six files.
+To exercise the installer without touching a user's installation, supply the extracted 1.0.12 portable ZIP with all six files.
 
 ```powershell
-./tools/test-installer.ps1 -Compiler ./target/inno6/ISCC.exe -PreviousSource ./release/v1.0.11
+./tools/test-installer.ps1 -Compiler ./target/inno6/ISCC.exe -PreviousSource ./release/v1.0.12
 ```
 
-This compiles test installers with unique app IDs, paths and registry keys. It rebuilds the host with temporary registry paths for the PATH checks. It checks the 1.0.11 layout, in-place upgrade, repair, downgrade refusal, fresh install, uninstall, shortcut placement, preservation of sample data and ownership of startup and PATH entries. Live Explorer registration is disabled in this fixture. Test the unmodified installer in a disposable Windows user profile before claiming full shell integration coverage.
+This compiles test installers with unique app IDs, paths and registry keys. It rebuilds the host with temporary registry paths for the PATH checks. It checks the 1.0.12 layout, in-place upgrade, repair, downgrade refusal, fresh install, uninstall, shortcut placement, preservation of sample data and ownership of startup and PATH entries. Live Explorer registration is disabled in this fixture. Test the unmodified installer in a disposable Windows user profile before claiming full shell integration coverage.
 
 For mixed-DPI recovery tests, create an empty `lab/restore` directory next to the Settings executable. On a private desktop use `pomdesk-settings.exe --lab --layout-file "ABSOLUTE_PATH_TO_BIN\lab\restore\editor-window.json"`. Move and close the window, then repeat the same command. Without an explicit lab layout, the standalone editor intentionally starts at the default location.
 

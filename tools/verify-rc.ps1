@@ -1,8 +1,8 @@
 #Requires -Version 7.0
 [CmdletBinding()]
 param(
-    [string]$BinDir=(Join-Path $PSScriptRoot '../release/v1.0.12'),
-    [string]$OutDir=(Join-Path $PSScriptRoot '../evidence/v1.0.12/boxes')
+    [string]$BinDir=(Join-Path $PSScriptRoot '../release/v1.0.13'),
+    [string]$OutDir=(Join-Path $PSScriptRoot '../evidence/v1.0.13/boxes')
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/..").Path
@@ -64,6 +64,31 @@ function Test-LabProfile {
     Test-That ($list -ne [IntPtr]::Zero -and [LabNative]::ListValue($list,$app.Id,0x1004,0,0) -eq 0) 'no duplicate legacy item in child control'
     Test-That ((Get-ChildItem -LiteralPath "$profileDir/history" -File).Count -ge 1) 'created pre-upgrade checkpoint'
 }
+function Test-FileRename([long]$list) {
+    # Only send messages to the current hidden lab. The first item in the
+    # grouped list is a heading, so use the current Home selection.
+    $dir=Join-Path $profileDir 'samples/项目文档'
+    $before=@(Get-ChildItem -LiteralPath $dir -File)
+    foreach ($cancel in $true,$false) {
+        if (![LabNative]::Send($list,$app.Id,0x100,0x71)) {throw 'Lost F2 target'}
+        $null=Sync-Frame
+        $edit=[LabNative]::ListValue($list,$app.Id,0x1018,0,0)
+        Test-That ($edit -ne 0) 'F2 opens the native label editor'
+        $label=if ($cancel) {'取消.txt'} else {'已重命名.txt'}
+        Test-That ([LabNative]::SetLabel($edit,$app.Id,$label)) 'replace selected label in lab'
+        $key=if ($cancel) {0x1b} else {0x0d}
+        if (![LabNative]::Send($edit,$app.Id,0x100,$key)) {throw 'Lost label editor'}
+        Wait-Count 43
+        Test-That ([LabNative]::ListValue($list,$app.Id,0x1018,0,0) -eq 0) 'label editor closed'
+        $missing=@($before | Where-Object {!(Test-Path -LiteralPath $_.FullName)})
+        if ($cancel) {
+            Test-That (!$missing.Count -and !(Test-Path -LiteralPath "$dir/$label")) 'Escape preserves original names'
+        } else {
+            Test-That ($missing.Count -eq 1 -and $missing[0].BaseName -match '第 (\d+) 章$' -and
+                [IO.File]::ReadAllText("$dir/$label") -eq "chapter $([int]$Matches[1])") 'Enter renames one document with its original content'
+        }
+    }
+}
 function Test-LabInput {
     $unit=$screens[0].dpi/96
     $a=$panels[1];$b=$panels[2]
@@ -103,6 +128,7 @@ function Test-LabInput {
             Save-Panel $panels[3] 'dates-home'
         }
     }
+    Test-FileRename $dates
     Send-Panel $a 0x200 ($w/2) (14*$unit)
     $null=Sync-Frame
     Save-Panel $a 'hover'
