@@ -17,9 +17,10 @@ foreach ($name in $programs) {
     }
 }
 $dist = [IO.Directory]::CreateDirectory("$root/dist").FullName
-$portable = "$dist/PomDesk-Windows-Portable-x64.zip"
-$setup = "$dist/PomDesk-Setup-x64.exe"
-Copy-Item -LiteralPath "$Source/PomDesk-v$Version-win-x64.zip" -Destination $portable -Force
+$portableName = "PomDesk-$Version-windows-x64-portable.zip"
+$portable = "$dist/$portableName"
+$setup = "$dist/PomDesk-$Version-windows-x64-installer.exe"
+Copy-Item -LiteralPath "$Source/$portableName" -Destination $portable -Force
 & $Compiler "/DSourceDir=$Source" "/DAppVersion=$Version" "/O$dist" "$root/installer/PomDesk.iss"
 if ($LASTEXITCODE -or (Get-Item -LiteralPath $setup).VersionInfo.ProductVersion.Trim() -cne $Version) {
     throw 'Installer build or version check failed.'

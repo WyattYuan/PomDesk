@@ -62,12 +62,12 @@ fn release_download() -> Result<()> {
     let publisher = bin.join("PomDesk.exe");
     let sums = serve(&fs::read(dist.join("SHA256SUMS.txt"))?)?;
     let mut assets = Vec::new();
+    let version = env!("CARGO_PKG_VERSION");
     for installed in [true, false] {
-        let name = filename(installed);
+        let name = &asset_name(version, installed);
         let sha = checksum(&sums, name)?;
         assets.push(serde_json::json!({"name": name, "digest": format!("sha256:{sha}")}));
     }
-    let version = env!("CARGO_PKG_VERSION");
     let body = serde_json::to_vec(&serde_json::json!({
         "tag_name": format!("v{version}"), "draft": false, "prerelease": false, "assets": assets
     }))?;
@@ -76,7 +76,7 @@ fn release_download() -> Result<()> {
         let release: GithubRelease = serde_json::from_slice(&body)?;
         // An updater of this same version must not offer the candidate again.
         assert!(github(release, installed)?.is_none());
-        let name = filename(installed);
+        let name = &asset_name(version, installed);
         let dir = tempfile::tempdir()?;
         let path = dir.path().join(name);
         let mut data = serve(&fs::read(dist.join(name))?)?;

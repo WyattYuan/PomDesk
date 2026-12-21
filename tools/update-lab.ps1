@@ -1,5 +1,5 @@
 #Requires -Version 7.3
-param([string]$Worker = "$PSScriptRoot\..\release\v1.0.13\pomdesk-updater.exe")
+param([string]$Worker = "$PSScriptRoot\..\release\v1.0.14\pomdesk-updater.exe")
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $repo = [IO.Path]::GetFullPath("$PSScriptRoot\..")
@@ -14,7 +14,7 @@ $common = @('PomDesk.exe', 'pomdesk-settings.exe', 'NOTICE.txt')
 $cli = 'pomdesk-cli.exe'
 $updater = 'pomdesk-updater.exe'
 $files = $common + 'LICENSE',$cli,$updater
-$zipName = 'PomDesk-v2.0.0-win-x64.zip'
+$zipName = 'PomDesk-2.0.0-windows-x64-portable.zip'
 $build = "$lab\fixture"
 $release = "$run\本地包 [x]"
 $old = "$run\old"
@@ -240,6 +240,10 @@ New-TestPackage $release
 Write-Output 'PASS host rejects a mismatched updater before launch'
 New-TestPackage "$run\portable" -Name 'PomDesk-Windows-Portable-x64.zip'
 & "$old\PomDesk.exe" inspect "$run\portable\PomDesk-Windows-Portable-x64.zip" '2.0.0'
+$wrong = 'PomDesk-2.0.1-windows-x64-portable.zip'
+New-TestPackage "$run\wrong-version" -Name $wrong
+& "$old\PomDesk.exe" reject "$run\wrong-version\$wrong" '版本'
+Write-Output 'PASS versioned filename must match the actual binary version'
 $betaName = 'PomDesk-v2.0.0-beta.10-win-x64.zip'
 New-TestPackage "$run\preview" -Source $beta -Name $betaName
 & "$old\PomDesk.exe" inspect "$run\preview\$betaName" '2.0.0-beta.10' '2.0.0-beta.9'
@@ -315,7 +319,7 @@ foreach ($case in 'self-update','self-rollback','success','crash','locked','lock
     }
     try {
         $action = if ($selfUpdate) { 'self-update' } else { 'install' }
-        $archive = if ($case -in 'self-update','self-rollback','success','crash','locked-updater') {
+        $archive = if ($case -eq 'locked-cli') {
             "$run\portable\PomDesk-Windows-Portable-x64.zip"
         } else { "$release\$zipName" }
         & "$app\PomDesk.exe" $action $archive

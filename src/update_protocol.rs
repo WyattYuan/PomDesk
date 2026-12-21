@@ -15,6 +15,8 @@ impl Release {
     }
 }
 
+// Keep private staging paths independent of remote input. These names also
+// identify public release assets published before 1.0.14.
 pub fn filename(installed: bool) -> &'static str {
     if installed {
         "PomDesk-Setup-x64.exe"

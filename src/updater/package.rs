@@ -123,9 +123,10 @@ fn package_name(name: &str) -> Result<Option<&str>> {
         return Ok(None);
     }
     let version = name
-        .strip_prefix("PomDesk-v")
-        .and_then(|s| s.strip_suffix("-win-x64.zip"))
-        .context("请选择 PomDesk-v版本号-win-x64.zip 或 PomDesk-Windows-Portable-x64.zip。")?;
+        .strip_prefix("PomDesk-")
+        .and_then(|s| s.strip_suffix("-windows-x64-portable.zip"))
+        .or_else(|| name.strip_prefix("PomDesk-v")?.strip_suffix("-win-x64.zip"))
+        .context("请选择 PomDesk-版本号-windows-x64-portable.zip 或受支持的旧版便携包。")?;
     super::version(version)?;
     Ok(Some(version))
 }

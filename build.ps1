@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ($EditorLab -and $Package) { throw 'The snapshots editor is for testing only.' }
 if (!$OutputDirectory) {
-    $OutputDirectory = Join-Path $PSScriptRoot ($EditorLab ? 'release/qa-v1' : 'release/v1.0.13')
+    $OutputDirectory = Join-Path $PSScriptRoot ($EditorLab ? 'release/qa-v1' : 'release/v1.0.14')
 }
 
 function Invoke-ProjectCargo {
@@ -21,7 +21,7 @@ function Invoke-ProjectCargo {
 }
 
 function New-PomDeskPackage([string]$Directory, [string]$Version, [string[]]$Paths) {
-    $zip = Join-Path $Directory "PomDesk-v$Version-win-x64.zip"
+    $zip = Join-Path $Directory "PomDesk-$Version-windows-x64-portable.zip"
     $staged = Join-Path $Directory ([IO.Path]::GetRandomFileName())
     try {
         $archive = [IO.Compression.ZipFile]::Open($staged, 'Create')

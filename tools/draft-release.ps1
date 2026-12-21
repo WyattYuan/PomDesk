@@ -8,7 +8,7 @@ $repo = 'WyattYuan/PomDesk'
 $version = (Select-String -Path "$root/Cargo.toml" -Pattern '^version = "(\d+\.\d+\.\d+)"$').Matches[0].Groups[1].Value
 $tag = "v$version"
 $notes = "$root/docs/releases/$tag.md"
-$names = 'PomDesk-Setup-x64.exe','PomDesk-Windows-Portable-x64.zip'
+$names = "PomDesk-$version-windows-x64-installer.exe","PomDesk-$version-windows-x64-portable.zip"
 $files = @($names + 'SHA256SUMS.txt' | ForEach-Object { (Resolve-Path -LiteralPath "$root/dist/$_").Path })
 $lines = Get-Content -LiteralPath $files[-1]
 $hashes = @{}

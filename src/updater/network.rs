@@ -223,18 +223,27 @@ fn legacy(data: &[u8], installed: bool) -> Result<Option<Release>> {
     }))
 }
 
+fn asset_name(version: &str, installed: bool) -> String {
+    let suffix = if installed {
+        "installer.exe"
+    } else {
+        "portable.zip"
+    };
+    format!("PomDesk-{version}-windows-x64-{suffix}")
+}
+
 fn github(release: GithubRelease, installed: bool) -> Result<Option<Release>> {
     let tag = release.tag_name;
     let version = tag.strip_prefix('v').unwrap_or(&tag);
     if release.draft || release.prerelease || !newer(version)? {
         return Ok(None);
     }
-    let name = filename(installed);
-    let asset = release
-        .assets
-        .iter()
-        .find(|asset| asset.name == name)
+    let preferred = asset_name(version, installed);
+    let find = |name: &str| release.assets.iter().find(|asset| asset.name == name);
+    let asset = find(&preferred)
+        .or_else(|| find(filename(installed)))
         .context("此版本未提供对应的更新包。")?;
+    let name = &asset.name;
     // Construct canonical repository URLs instead of following arbitrary asset links.
     let sha256 = match &asset.digest {
         Some(hash) => digest(hash.strip_prefix("sha256:").context("不支持的摘要算法。")?)?,
@@ -278,13 +287,12 @@ fn download_url(release: &Release) -> Result<Url> {
     ensure!(newer(&release.version)?, "更新包版本过低。");
     digest(&release.sha256)?;
     let url = release.url.as_deref().context("该更新源只提供版本信息。")?;
+    let preferred = asset_name(&release.version, release.installed);
     ensure!(
-        ["v", ""].iter().any(|prefix| {
-            url == format!(
-                "{DOWNLOAD}/{prefix}{}/{}",
-                release.version,
-                release.filename()
-            )
+        [preferred.as_str(), release.filename()].iter().any(|name| {
+            ["v", ""]
+                .iter()
+                .any(|prefix| url == format!("{DOWNLOAD}/{prefix}{}/{name}", release.version))
         }),
         "拒绝不受信任的更新包地址。"
     );
@@ -379,6 +387,36 @@ mod tests {
                 .unwrap();
             assert_eq!(release.sha256, expected.repeat(32));
             assert!(download_url(&release).is_ok());
+        }
+    }
+
+    #[test]
+    fn versioned_assets_take_precedence_and_must_match_the_tag() {
+        for installed in [true, false] {
+            let name = asset_name("99.1.2", installed);
+            let mut data = serde_json::json!({
+                "tag_name":"v99.1.2", "prerelease":false, "draft":false,
+                "assets":[
+                    {"name":filename(installed),"digest":format!("sha256:{}", "ab".repeat(32))},
+                    {"name":name,"digest":format!("sha256:{}", "cd".repeat(32))}
+                ]
+            });
+            let mut release = github(serde_json::from_value(data.clone()).unwrap(), installed)
+                .unwrap()
+                .unwrap();
+            assert_eq!(release.sha256, "cd".repeat(32));
+            assert_eq!(
+                download_url(&release).unwrap().as_str(),
+                format!("{DOWNLOAD}/v99.1.2/{name}")
+            );
+            release.url = Some(format!(
+                "{DOWNLOAD}/v99.1.2/{}",
+                asset_name("99.1.3", installed)
+            ));
+            assert!(download_url(&release).is_err());
+            data["assets"].as_array_mut().unwrap().remove(0);
+            data["tag_name"] = "v99.1.3".into();
+            assert!(github(serde_json::from_value(data).unwrap(), installed).is_err());
         }
     }
 
