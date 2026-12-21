@@ -3,7 +3,7 @@
 param(
     [string[]]$Modes = @(),
     [string]$BinDir = "$PSScriptRoot\..\release\qa-v1",
-    [Alias('Output')][string]$OutDir = "$PSScriptRoot\..\evidence\v1.0.13\editor-test"
+    [Alias('Output')][string]$OutDir = "$PSScriptRoot\..\evidence\v1.0.14\editor-test"
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

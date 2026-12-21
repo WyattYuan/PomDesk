@@ -5,7 +5,7 @@
 param(
     [Parameter(Mandatory)][string]$Compiler,
     [Parameter(Mandatory)][string]$PreviousSource,
-    [string]$Source = "$PSScriptRoot/../release/v1.0.13"
+    [string]$Source = "$PSScriptRoot/../release/v1.0.14"
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -111,27 +111,27 @@ function Test-Uninstall {
 }
 Write-Output "Installer evidence $base"
 if ((Test-Path $uninstall) -or (Test-Path "HKCU:\$fixture")) { throw 'Lab identifier collision' }
-New-TestSetup '1.0.12' $PreviousSource $true
-New-TestSetup '1.0.13' $Source $false
+New-TestSetup '1.0.13' $PreviousSource $true
+New-TestSetup '1.0.14' $Source $false
 try {
     $null = New-Item -Path $menu,$run,$pathKey -Force
     $original = '%USERPROFILE%\bin;D:\Tools'
     $null = New-ItemProperty -LiteralPath $pathKey -Name Path -PropertyType ExpandString -Value $original
     Set-ItemProperty -LiteralPath $menu -Name Icon -Value foreign
     [IO.File]::WriteAllText("$profile\settings.json",'{"snap":false}')
-    Invoke-TestSetup "$base\1.0.12.exe" previous
-    Assert-Installed '1.0.12' $PreviousSource $all
+    Invoke-TestSetup "$base\1.0.13.exe" previous
+    Assert-Installed '1.0.13' $PreviousSource $all
     [IO.File]::WriteAllText("$app\personal.txt",'keep')
     Set-ItemProperty $run -Name PomDesk -Value ('"' + $app + '\PomDesk.exe"')
     Assert-UserPath $original
-    Invoke-TestSetup "$base\1.0.13.exe" upgrade
+    Invoke-TestSetup "$base\1.0.14.exe" upgrade
     Assert-UserPath "$original;$app"
-    Invoke-TestSetup "$base\1.0.13.exe" repair
+    Invoke-TestSetup "$base\1.0.14.exe" repair
     Assert-UserPath "$original;$app"
-    Assert-Installed '1.0.13' $Source $all
+    Assert-Installed '1.0.14' $Source $all
     Assert-Preserved
-    Invoke-TestSetup "$base\1.0.12.exe" downgrade -Reject
-    Assert-Installed '1.0.13' $Source $all
+    Invoke-TestSetup "$base\1.0.13.exe" downgrade -Reject
+    Assert-Installed '1.0.14' $Source $all
     if ((Get-ItemProperty $run).PomDesk -ne ('"' + $app + '\PomDesk.exe"')) { throw 'Upgrade lost startup' }
     Test-Uninstall
     Assert-UserPath $original
@@ -139,14 +139,14 @@ try {
     Write-Output 'PASS upgrade, downgrade refusal, uninstall and owned startup cleanup'
     Remove-ItemProperty $menu -Name Icon
     Remove-Item -LiteralPath $menu
-    Invoke-TestSetup "$base\1.0.13.exe" defaults -Options '/LANG=zhCN'
+    Invoke-TestSetup "$base\1.0.14.exe" defaults -Options '/LANG=zhCN'
     Assert-UserPath "$original;$app"
     if (!(Test-Path $menu) -or (Get-ItemProperty $run).PomDesk -or (Test-Path "$base\desktop\PomDesk.lnk")) { throw 'Unexpected defaults' }
-    Invoke-TestSetup "$base\1.0.13.exe" custom -Options '/LANG=zhTW','/TASKS=desktopicon,startup'
+    Invoke-TestSetup "$base\1.0.14.exe" custom -Options '/LANG=zhTW','/TASKS=desktopicon,startup'
     Assert-UserPath $original
     if ((Test-Path $menu) -or !(Test-Path "$base\desktop\PomDesk.lnk") -or
         (Get-ItemProperty $run).PomDesk -ne ('"' + $app + '\PomDesk.exe"')) { throw "Unexpected custom tasks menu=$(Test-Path $menu) run=$((Get-ItemProperty $run).PomDesk)" }
-    Invoke-TestSetup "$base\1.0.13.exe" remembered -Options '/LANG=english'
+    Invoke-TestSetup "$base\1.0.14.exe" remembered -Options '/LANG=english'
     Assert-UserPath $original
     if ((Test-Path $menu) -or !(Get-ItemProperty $run).PomDesk) { throw 'Tasks not remembered' }
     foreach ($step in 'defaults','custom','remembered') {
@@ -158,15 +158,15 @@ try {
     if (Test-Path "$base\desktop\PomDesk.lnk") { throw 'Desktop shortcut remains' }
     Write-Output 'PASS task defaults, overrides, three languages, repair and silent runs'
     Set-ItemProperty $run -Name PomDesk -Value foreign
-    Invoke-TestSetup "$base\1.0.13.exe" fresh
+    Invoke-TestSetup "$base\1.0.14.exe" fresh
     Assert-UserPath "$original;$app"
-    Assert-Installed '1.0.13' $Source $all
+    Assert-Installed '1.0.14' $Source $all
     Test-Uninstall
     Assert-UserPath $original
     if ((Get-ItemProperty $run).PomDesk -ne 'foreign') { throw 'Foreign startup changed' }
     Write-Output 'PASS fresh install, uninstall, retained samples, foreign startup and menu'
     Set-ItemProperty -LiteralPath $pathKey -Name Path -Value "$original;$app"
-    Invoke-TestSetup "$base\1.0.13.exe" external
+    Invoke-TestSetup "$base\1.0.14.exe" external
     Assert-UserPath "$original;$app"
     Test-Uninstall
     Assert-UserPath "$original;$app"
