@@ -86,6 +86,10 @@ impl Keys {
             Action::Copy
         } else if self.shift {
             Action::Move
+        } else if default == Action::Move && !self.allows(Action::Move) {
+            // A sender may allow exporting a copy but forbid moving its file.
+            // Only relax the implicit move. Never substitute a destructive action.
+            Action::Copy
         } else {
             default
         };
@@ -470,7 +474,7 @@ mod tests {
     };
 
     #[test]
-    fn unsupported_actions_are_not_substituted() {
+    fn only_an_implicit_move_can_fall_back_to_copy() {
         let keys = Keys::internal(false, false, false, false);
         assert_eq!(keys.action(Action::Copy), Some(Action::Copy));
         assert_eq!(keys.action(Action::Move), Some(Action::Move));
@@ -478,7 +482,34 @@ mod tests {
             allowed: DROPEFFECT_COPY,
             ..keys
         };
-        assert_eq!(restricted.action(Action::Move), None);
+        assert_eq!(restricted.action(Action::Move), Some(Action::Copy));
+        assert_eq!(restricted.action(Action::Copy), Some(Action::Copy));
+        assert_eq!(restricted.action(Action::Link), None);
+        for allowed in [DROPEFFECT_NONE, DROPEFFECT_LINK] {
+            assert_eq!(Keys { allowed, ..keys }.action(Action::Move), None);
+        }
+        let move_only = Keys {
+            allowed: DROPEFFECT_MOVE,
+            ..keys
+        };
+        assert_eq!(move_only.action(Action::Copy), None);
+        assert_eq!(
+            Keys {
+                ctrl: true,
+                ..move_only
+            }
+            .action(Action::Move),
+            None
+        );
+        assert_eq!(
+            Keys {
+                ctrl: true,
+                shift: true,
+                ..restricted
+            }
+            .action(Action::Move),
+            None
+        );
         assert_eq!(
             Keys {
                 shift: true,

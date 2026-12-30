@@ -34,9 +34,23 @@ unsafe fn send(
     child: bool,
     flags: u32,
 ) -> (DROPEFFECT, DROPEFFECT) {
+    send_with_effects(
+        panel,
+        data,
+        child,
+        flags,
+        DROPEFFECT_MOVE | DROPEFFECT_COPY | DROPEFFECT_LINK,
+    )
+}
+unsafe fn send_with_effects(
+    panel: &Panel,
+    data: &IDataObject,
+    child: bool,
+    flags: u32,
+    offered: DROPEFFECT,
+) -> (DROPEFFECT, DROPEFFECT) {
     let target = panel.target_for_test(child);
     let p = screen_point(panel.hwnd, 135, 130);
-    let offered = DROPEFFECT_MOVE | DROPEFFECT_COPY | DROPEFFECT_LINK;
     let mut effect = offered;
     target
         .DragEnter(data, MODIFIERKEYS_FLAGS(1 | flags), p, &mut effect)
@@ -161,6 +175,23 @@ fn isolated_shell_transfers_reconnects_and_restores() {
         if env::var_os("POMDESK_TEST_TIMINGS").is_some() {
             measure_drop_feedback(&app.panels[&first], &data);
         }
+        // A copy-only sender must keep its original even on the same volume.
+        assert_eq!(
+            send_with_effects(&app.panels[&first], &data, true, 4, DROPEFFECT_COPY),
+            (DROPEFFECT_NONE, DROPEFFECT_NONE)
+        );
+        assert!(app.inbox.drops.borrow().is_empty());
+        assert_eq!(
+            send_with_effects(&app.panels[&first], &data, true, 0, DROPEFFECT_COPY),
+            (DROPEFFECT_COPY, DROPEFFECT_COPY)
+        );
+        app.event(&transfer).unwrap();
+        settle(&mut app);
+        assert_eq!(fs::read(&file).unwrap(), b"unchanged");
+        assert_eq!(fs::read(managed.join("样例.txt")).unwrap(), b"unchanged");
+        fs::remove_file(managed.join("样例.txt")).unwrap();
+        app.sync_catalog(true);
+        settle(&mut app);
         assert_eq!(
             send(&app.panels[&first], &data, false, 0),
             (DROPEFFECT_MOVE, DROPEFFECT_NONE)
