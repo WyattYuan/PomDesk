@@ -4,7 +4,7 @@
 [CmdletBinding()]
 param(
     [string]$BinDir = "$PSScriptRoot\..\release\qa-v1",
-    [string]$OutDir = "$PSScriptRoot\..\evidence\v1.0.14\settings-sync"
+    [string]$OutDir = "$PSScriptRoot\..\evidence\v1.0.15\settings-sync"
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

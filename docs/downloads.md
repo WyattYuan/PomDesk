@@ -1,15 +1,15 @@
 # 下载与校验 · Downloads
 
-[GitHub Releases](https://github.com/WyattYuan/PomDesk/releases) · Windows 11 x64 · [1.0.14 release notes](releases/v1.0.14.md)
+[GitHub Releases](https://github.com/WyattYuan/PomDesk/releases) · Windows 11 x64 · [1.0.15 release notes](releases/v1.0.15.md)
 
 ## 中文
 
-从同一条正式发布记录下载所选附件和 `SHA256SUMS.txt`。GitHub 自动生成的 Source code 压缩包仅含源码。1.0.14 文件未签名，Windows 可能提示发布者未知。只使用可信来源。校验值用于发现损坏，无法证明发布者身份。
+从同一条正式发布记录下载所选附件和 `SHA256SUMS.txt`。GitHub 自动生成的 Source code 压缩包仅含源码。1.0.15 文件未签名，Windows 可能提示发布者未知。只使用可信来源。校验值用于发现损坏，无法证明发布者身份。
 
 | 文件 | 用途 |
 | --- | --- |
-| `PomDesk-1.0.14-windows-x64-installer.exe` | **推荐**。当前用户安装或覆盖升级。默认安装在 `%LOCALAPPDATA%\Programs\PomDesk`。创建开始菜单入口，桌面快捷方式可选。 |
-| `PomDesk-1.0.14-windows-x64-portable.zip` | 完整便携版，解压至空目录，保留全部六个文件。 |
+| `PomDesk-1.0.15-windows-x64-installer.exe` | **推荐**。当前用户安装或覆盖升级。默认安装在 `%LOCALAPPDATA%\Programs\PomDesk`。创建开始菜单入口，桌面快捷方式可选。 |
+| `PomDesk-1.0.15-windows-x64-portable.zip` | 完整便携版，解压至空目录，保留全部六个文件。 |
 
 安装向导跟随 Windows 显示语言和明暗模式。可用 `/LANG=zhCN`、`/LANG=zhTW` 或 `/LANG=english` 指定语言。首次安装默认勾选桌面右键菜单和用户 PATH，桌面快捷方式和登录启动可按需勾选。保留「立即启动 PomDesk」并点击「完成」即可启动。
 
@@ -33,7 +33,7 @@ Exit the old app and back up `%LOCALAPPDATA%\PomDesk\v0.2` and any important dat
 Compare the SHA-256 output with the entry for the exact filename. Substitute the selected asset's name in the first line. Any SHA-256 utility works. Running the app requires no PowerShell installation.
 
 ```powershell
-$file = 'PomDesk-1.0.14-windows-x64-installer.exe'
+$file = 'PomDesk-1.0.15-windows-x64-installer.exe'
 Get-FileHash -Algorithm SHA256 -LiteralPath $file
 Select-String -Path ./SHA256SUMS.txt -SimpleMatch "  $file"
 ```
